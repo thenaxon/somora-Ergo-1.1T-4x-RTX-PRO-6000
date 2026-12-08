@@ -98,6 +98,12 @@ def cmd_budget(cfg_path: Path, profile: str | None, as_json: bool) -> int:
                 f"estimated host load RAM {b.estimated_load_host_ram_gib:g} GiB, "
                 f"container RAM cap {b.host_container_limit_gib:g}/{b.host_ram_gib:g} GiB"
             )
+            if b.minimum_kv_gib_per_rank is not None:
+                print(
+                    f"  KV pool {b.kv_pool_gib_per_rank:.2f} GiB/card, "
+                    f"planned minimum {b.minimum_kv_gib_per_rank:.2f} GiB/card "
+                    f"({'fits' if b.fits_context else 'undersized'})"
+                )
     return 0
 
 

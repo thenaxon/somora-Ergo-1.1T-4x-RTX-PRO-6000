@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import ceil
 from typing import Any
 
 from spark_ergo.config import SINGLE_HOST_TRANSPORT
@@ -35,6 +36,9 @@ class ProfileBudget:
     aggregate_bandwidth_gb_s: float | None
     raw_decode_roofline_tok_s: float | None
     fits_container_limit: bool
+    minimum_kv_gib_per_rank: float | None = None
+    unpadded_kv_floor_gib_per_rank: float | None = None
+    fits_context: bool | None = None
     gpu_capacity_gib_per_rank: float | None = None
     host_ram_gib: float | None = None
     host_container_limit_gib: float | None = None
@@ -153,6 +157,38 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
     full_256k = kv_pool_bytes / (262_144 * kv_b_per_tok_rank)
     full_1m = kv_pool_bytes / (1_048_576 * kv_b_per_tok_rank)
 
+    minimum_kv = None
+    unpadded_floor = None
+    if single_host:
+        context = prof["max_model_len"]
+        if prof.get("disable_hybrid_kv_cache_manager"):
+            minimum_kv = context * kv_b_per_tok_rank / GIB
+        elif reference := prof.get("hybrid_kv_reference_gib"):
+            # Calibrated to the serving image with BF16 DSpark and 1024 batch tokens.
+            # Interpolate within the observations for diagnostics, never extrapolate.
+            small, large = sorted(int(length) for length in reference)
+            if small <= context <= large and prof.get("speculative_decoding", True):
+                low, high = reference[str(small)], reference[str(large)]
+                minimum_kv = low + (high - low) * (context - small) / (large - small)
+                draft = cfg["dspark_architecture"]
+                draft_bytes_per_token = (
+                    2 * (draft["num_key_value_heads"] // tp) * draft["head_dim"]
+                    * kv_dtype_bytes(prof.get("drafter_kv_cache_dtype", "bfloat16"))
+                )
+                draft_layers = draft["num_hidden_layers"]
+                draft_window = draft["sliding_window"]
+                unpadded_floor = (
+                    ceil(context / 128) * 128 * kv_b_per_tok_rank
+                    + local_mib_per_seq_rank * 1024**2
+                    + draft_layers * draft_window * draft_bytes_per_token
+                ) / GIB
+                if prof.get("environment", {}).get("SPARK_ERGO_COMPACT_KV_GROUPS") == "1":
+                    # The stock log shows five drafter layers padded to 16.
+                    global_layers = arch["num_hidden_layers"] // arch["global_attention_every_n_layers"]
+                    # Compact layout still reserves three slots to keep the drafter together.
+                    padding = (global_layers - 8) * draft_window * draft_bytes_per_token
+                    minimum_kv = max(unpadded_floor, minimum_kv - padding / GIB)
+
     # Bandwidth roofline for single-stream decode (before speculative decoding):
     # Exact 2-matrix ErgoForCausalLM active parameters (~33.8B routed + ~20.9B non-expert ~= 54.8B).
     params = compute_ergo_param_breakdown(arch)
@@ -192,6 +228,9 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
         fits_container_limit=(headroom >= 0.0 and (
             not single_host or host["load_host_ram_gib"] <= container_limit <= host["system_memory_gib"]
         )),
+        minimum_kv_gib_per_rank=minimum_kv,
+        unpadded_kv_floor_gib_per_rank=unpadded_floor,
+        fits_context=kv_pool >= minimum_kv if minimum_kv is not None else None,
         gpu_capacity_gib_per_rank=gpu_capacity,
         host_ram_gib=float(host["system_memory_gib"]) if single_host else None,
         host_container_limit_gib=container_limit if single_host else None,

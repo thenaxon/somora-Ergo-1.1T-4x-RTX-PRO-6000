@@ -83,7 +83,7 @@ def validate_cluster_config(cfg: dict[str, Any]) -> list[str]:
                 if type(value) not in (int, float) or not value > 0:
                     errors.append(prefix + f"{key} must be positive")
             if isinstance(prof.get("kv_pool_gib_per_rank"), (int, float)) and (
-                prof.get("kv_cache_memory_bytes") != prof["kv_pool_gib_per_rank"] * 1024**3
+                prof.get("kv_cache_memory_bytes") != round(prof["kv_pool_gib_per_rank"] * 1024**3)
             ):
                 errors.append(prefix + "KV pool GiB must match kv_cache_memory_bytes")
         if "kv_transfer_config" in prof:

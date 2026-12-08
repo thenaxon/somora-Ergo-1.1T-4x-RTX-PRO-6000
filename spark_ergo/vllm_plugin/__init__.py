@@ -92,6 +92,9 @@ def register() -> None:
     from spark_ergo.vllm_plugin.sparknet_comm import install_sparknet_communicator_patch
     from spark_ergo.vllm_plugin.triton_attn_sm121 import install_sm121_triton_attn_patch
 
+    from spark_ergo.vllm_plugin.memory_tuning import install_memory_tuning
+
+    install_memory_tuning()
     register_ergo_exl3_quant()
     install_sparknet_communicator_patch()
     install_sm121_triton_attn_patch()

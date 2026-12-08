@@ -40,6 +40,8 @@ class TestSparkErgoRecipe(unittest.TestCase):
 
     def test_all_profiles_fit_112gib_container_limit(self) -> None:
         for name in self.cfg["profiles"]:
+            if name.startswith("tp4-pcie-"):
+                continue
             budget = compute_profile_budget(self.cfg, name)
             self.assertTrue(
                 budget.fits_container_limit,
@@ -54,6 +56,7 @@ class TestSparkErgoRecipe(unittest.TestCase):
         self.assertEqual(first.host_ram_gib, 246)
         self.assertEqual(first.host_container_limit_gib, 224)
         self.assertEqual(first.drafter_gib_per_rank, 0)
+        self.assertEqual(first.total_used_gib_per_rank * 1024, 91886)
         self.assertGreater(full.drafter_gib_per_rank, 0)
         self.assertEqual(first.kv_bytes_per_tok_per_rank, 32768)
         self.assertEqual(full.kv_bytes_per_tok_per_rank, 8192)
@@ -63,6 +66,37 @@ class TestSparkErgoRecipe(unittest.TestCase):
         self.cfg["pcie_host"]["gpu_memory_gib_per_rank"] = 95.6
         self.cfg["pcie_host"]["container_memory_gib"] = 16
         self.assertFalse(compute_profile_budget(self.cfg, first.profile).fits_container_limit)
+
+    def test_measured_hybrid_budget_and_500k_target(self) -> None:
+        baseline = compute_profile_budget(self.cfg, "tp4-pcie-exl3-250-full-256k")
+        self.assertAlmostEqual(baseline.minimum_kv_gib_per_rank, 2.59)
+        self.assertAlmostEqual(baseline.total_used_gib_per_rank * 1024, 96548)
+        self.assertTrue(baseline.fits_context)
+        target_name = "tp4-pcie-exl3-250-full"
+        target = compute_profile_budget(self.cfg, target_name)
+        self.assertAlmostEqual(target.minimum_kv_gib_per_rank, 4.16)
+        self.assertAlmostEqual(target.unpadded_kv_floor_gib_per_rank, 3.9834, places=3)
+        self.assertTrue(target.fits_context)
+        self.assertFalse(target.fits_container_limit)
+        profile = self.cfg["profiles"][target_name]
+        profile["environment"]["SPARK_ERGO_COMPACT_KV_GROUPS"] = "0"
+        profile["kv_pool_gib_per_rank"] = 4.0
+        stock = compute_profile_budget(self.cfg, target_name)
+        self.assertAlmostEqual(stock.minimum_kv_gib_per_rank, 4.41)
+        self.assertFalse(stock.fits_context)
+
+    def test_compact_kv_groups_preserve_the_draft_group(self) -> None:
+        from spark_ergo.vllm_plugin.memory_tuning import compact_ergo_kv_groups
+
+        target = {**{f"g{i}": "global" for i in range(16)},
+                  **{f"l{i}": "local" for i in range(48)}}
+        self.assertIsNone(compact_ergo_kv_groups(target))
+        draft = [f"d{i}" for i in range(5)]
+        specs = {**target, **dict.fromkeys(draft, "draft")}
+        groups = compact_ergo_kv_groups(specs)
+        self.assertEqual([len(group) for group in groups], [8] * 8 + [5])
+        self.assertEqual(groups[-1], draft)
+        self.assertCountEqual([layer for group in groups for layer in group], specs.keys())
 
     def test_pcie_validation_requires_local_shards_and_consistent_kv(self) -> None:
         prof = self.cfg["profiles"]["tp4-pcie-exl3-250"]

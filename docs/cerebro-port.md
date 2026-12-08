@@ -38,7 +38,27 @@ Decode ReduceScatter/AllGather already has the non-Sparknet implementation throu
 
 Every rank holds an intermediate-width slice of all 256 experts. The existing TP sharder writes a matching marker to each output directory and hardlinks the identical Mia dense files when source and target share a filesystem. Expect roughly 316 GiB of additional expert slices plus any dense copies. Cross-filesystem copies can require about 190 GiB more for dense files across the four ranks. If a shard is recopied from a changed checkpoint, use a fresh output directory so resumable output cannot mix checkpoint revisions.
 
-The raw target has about 315.75 GiB of expert tensors and 47.50 GiB of dense tensors. The planning estimate is 85.5 GiB/card after TP and selected online FP8 dense conversion (roughly 79 GiB routed plus 6.5 GiB dense). First light adds 4.5 GiB of runtime allowance and 0.5 GiB of KV for 90.50 GiB/card. Full adds 4 GiB of KV and a nominal 0.44 GiB/card for the drafter for 94.44 GiB/card, with 1.16 GiB on paper. Weight replication, allocation spikes, draft KV, and graph buffers can consume that margin. Measure actual memory on all four cards.
+The raw 2.5 bpw target has about 315.75 GiB of expert tensors and 47.50 GiB of dense tensors.
+The full-profile loader reported 89.16 GiB/card. The budget splits that figure into 88.72 GiB
+target weights and a nominal 0.44 GiB of TP-sharded draft weights. This split is an estimate
+until allocation tracing separates weights from replicated buffers. The measured 256k profile
+used 96,020 MiB/card after startup and 96,548 MiB under load. After subtracting weights and
+its 2.8 GiB KV pool, those measurements imply 1.81 GiB idle and 2.33 GiB loaded runtime overhead.
+The 500k budget projects 95.74 GiB/card at the old loaded overhead with a 4.25 GiB pool.
+That exceeds the reported card capacity by about 0.14 GiB and requires measured workspace
+savings. The failed 4.5 GiB attempt reached 94.90 of 94.97 GiB in the CUDA allocator view.
+Compare like-for-like CUDA and driver measurements since their totals differ.
+
+The BF16 target embedding is 4 GiB total, about 1 GiB per rank through vocabulary parallelism.
+A BF16 target head would also be 4 GiB total and 1 GiB per rank, or roughly 0.5 GiB/rank for
+an FP8 head before scale metadata. Inspect the active checkpoint and loaded head dtype.
+Centralizing a sharded embedding or head would concentrate memory on the lowest-headroom
+rank and introduce further collectives. The EXL3 drafter checkpoint is 1.77 GiB total.
+Its sharded linears/head account for the nominal 0.44 GiB/card, with any replicated small
+parameters and scratch to be itemized on-host. Moving the drafter to one rank requires
+new proposal, hidden-state and acceptance synchronization. Disabling speculation is a
+diagnostic option with roughly 0.44 GiB nominal weight savings plus draft KV and scratch
+and a likely large decode throughput cost.
 
 The direct reader uses Linux `preadv`, a reusable 64 MiB staging slab (256 MiB across four workers), 32 MiB vocabulary reads within the streaming strategy, and a temporary buffer for a larger tensor. It synchronizes before reuse and advises the kernel to drop completed file ranges. `POSIX_FADV_DONTNEED` is advisory and page-granular. Dense hardlinks share file cache, and independent ranks can reread shared ranges after eviction. Total host peak includes page cache, worker heaps, transient tensors and pinned CUDA transfers. The 32 GiB host load figure is a planning allowance for working memory, and the peak including page cache remains unmeasured. Use cgroup `memory.peak`, `memory.stat`, and `memory.events` to distinguish file cache, anonymous memory and OOM. Host RAM and VRAM are separate; Linux cache reclaim cannot relieve a CUDA OOM.
 
@@ -46,7 +66,37 @@ The direct reader uses Linux `preadv`, a reusable 64 MiB staging slab (256 MiB a
 
 The Spark recipe disables hybrid allocation to prevent sliding-window eviction and uses a unified full-history KV pool. This was a serving recipe choice, independent of the number of hosts. When hybrid allocation is disabled, all 64 layers cost 32 KiB/token/card with FP8 KV. The repository documentation reports about 226k usable token slots from 8 GiB/card in the Spark stack, versus an ideal 262k before overhead.
 
-Hybrid allocation ideally retains global history for 16 layers at 8 KiB/token/card and 12 MiB of recent history per sequence/card for the 48 local 512-token windows. With eight sequences reserved the 4 GiB full profile has an analytical target capacity of 512,000 aggregate global tokens. Verify actual layer grouping, alignment, window eviction, prefix reuse, long-context parity and DSpark compatibility on the pinned base. First light keeps uniform KV and an 8192-token limit for a conservative starting point. The full profile enables hybrid allocation for the 500k target.
+The 256k baseline is `tp4-pcie-exl3-250-full-256k`. It keeps 262,144 tokens, eight
+sequences, 1024 batched tokens, BF16 draft KV, speculation, prefix caching and decode graphs.
+The 500k target remains `tp4-pcie-exl3-250-full`.
+
+For one 500k request the unpadded FP8 target floor is 3.815 GiB for the 16 global layers
+(500,096 slots at 128-token alignment) plus 12 MiB for 48 local 512-token windows.
+The five BF16 draft layers add 160 MiB if each retains a 32,768-token window with the
+configured TP4 geometry. The resulting 3.983 GiB/card is a live-payload floor. The engine
+also needs pages for scheduling, alignment, speculation and sliding-window boundary blocks.
+
+The stock image reported a minimum of 2.59 GiB at 262,144 and 4.41 GiB at 500,000, with
+11 padding layers and group block sizes 128, 128, 128, 128, 64. The padding warning is
+consistent with 16-wide groups for the target and five draft layers padded to 16. The
+budget estimates ~0.344 GiB/card of savings from eliminating 11 BF16 draft-window equivalents,
+for an estimated 4.07 GiB engine minimum at 500k. Verify the actual specs and minimum from
+the image, including the draft window and block geometry.
+
+| Control | 500k experiment and expected change |
+| --- | --- |
+| `SPARK_ERGO_EXACT_KV_GROUPS` | On in the target. For equal physical page sizes, share the same pool with equal-width groups sized by the GCD of the spec counts. The target alone has a clean 16 + 3×16 layout. The five draft layers reduce the common width to one, creating 69 groups if these are the only specs. This trades scheduler/prefix bookkeeping for an estimated 0.344 GiB in KV minimum. Turn it off with `0` to compare stock grouping. [vLLM grouping implementation](https://docs.vllm.ai/en/v0.24.0/api/vllm/v1/core/kv_cache_utils/) |
+| `SPARK_ERGO_PROMPT_LOGPROB_CHUNK_ROWS` | 64 in the target. Keep the upstream scoring path and join results along the token dimension. A single gathered BF16 vocab tensor falls from 512 MiB at 1024 rows to 32 MiB at 64 rows. FP32 uses twice those sizes. Multiple transient tensors can coexist. This path can also run for requested prompt logprobs at runtime. Collectives per scored token increase. Use 0 for stock chunking. All-vocab requested outputs can still demand substantial result memory. [vLLM prompt-logprob implementation](https://docs.vllm.ai/en/stable/api/vllm/v1/worker/gpu/sample/prompt_logprob/) |
+| `max_num_batched_tokens` | 512 in the target, down from 1024. Token-linear scratch can halve, including 256 MiB per full-vocab BF16 buffer when using stock prompt scoring. The logits savings overlap the preceding control. Measure the remaining workspace by stage and check TTFT. |
+| `max_num_seqs`, `decode_cudagraph_capture_request_sizes`, `enforce_eager` | Keep eight sequences and capture sizes 1, 2, 4, 8 initially. Try 1, 2, 4 captures or eager as diagnosis. Savings depend on the graph pool and there is no measured estimate yet. Reducing the sequence cap loses eight-way concurrency and reduces target window payload by roughly 12 MiB per removed active sequence plus draft and scheduler space. |
+| `drafter_kv_cache_dtype` | Keep BF16 for the first A/B. FP8 saves up to ~80 MiB of unpadded draft payload per active long window before page/group normalization. Confirm backend support, logprobs and acceptance before adopting it. |
+| `PYTORCH_CUDA_ALLOC_CONF` in profile environment | Try `expandable_segments:True` only if allocator stats indicate fragmentation. It can reduce stranded reserved space. Plan for zero savings until measured and check graph compatibility. |
+
+`UNVERIFIED(sm_120)` Run each control against the same 256k baseline before combining them.
+Compare warm-up and runtime prompt-logprob parity using prompts longer than a scoring chunk.
+Check prefix hits and eviction, graph replay, draft acceptance, and the reported 500k minimum.
+Keep the stock 4.0 GiB hybrid run and the 4.5 GiB warm-up attempt as rejected experiments.
+The former failed capacity validation and the latter OOMed before readiness.
 
 ### Unverified changes
 

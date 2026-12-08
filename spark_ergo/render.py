@@ -55,7 +55,7 @@ def build_vllm_serve_args(
         "rejection_sample_method": "block",
     }
     if is_exl3:
-        spec_cfg["kv_cache_dtype"] = "bfloat16"
+        spec_cfg["kv_cache_dtype"] = prof.get("drafter_kv_cache_dtype", "bfloat16")
     args: list[str] = [] if is_exl3 else ["vllm", "serve"]
     args.extend(
         [
@@ -136,7 +136,9 @@ def build_vllm_serve_args(
                     {
                         "mode": 0,
                         "cudagraph_mode": "NONE" if prof.get("enforce_eager") else "FULL_DECODE_ONLY",
-                        "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8],
+                        "decode_cudagraph_capture_request_sizes": prof.get(
+                            "decode_cudagraph_capture_request_sizes", [1, 2, 4, 8]
+                        ),
                     },
                     separators=(",", ":"),
                 ),
