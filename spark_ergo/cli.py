@@ -143,12 +143,22 @@ def cmd_render(
     hf_cache_host_dir: str = "$HOME/.cache/huggingface",
     cache_host_dir: str = "$HOME/spark-ergo-cache",
     route_stats: bool = False,
+    spec_tokens: int | None = None,
 ) -> int:
     cfg = load_cluster_config(cfg_path)
     prof_name = profile or cfg["default_profile"]
     prof = cfg["profiles"][prof_name]
     if route_stats:
         prof["route_stats"] = True
+    if spec_tokens is not None:
+        if prof.get("engine") != "vllm-tilelang-exl3":
+            raise ValueError("--spec-tokens requires an EXL3 vLLM profile")
+        max_spec = cfg["dspark_architecture"]["block_size"]
+        if not 0 <= spec_tokens <= max_spec:
+            raise ValueError(f"--spec-tokens must be between 0 and {max_spec}")
+        prof["speculative_decoding"] = spec_tokens > 0
+        if spec_tokens > 0:
+            prof["num_speculative_tokens"] = spec_tokens
     single_host = prof.get("transport") == SINGLE_HOST_TRANSPORT
     nodes_cfg = {} if single_host else load_json(_resolve_nodes_path(nodes_path))
 
@@ -305,6 +315,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--hf-cache-dir", default="$HOME/.cache/huggingface", help="Host Hugging Face cache directory")
     p_ren.add_argument("--cache-dir", default="$HOME/spark-ergo-cache", help="Host runtime cache directory")
     p_ren.add_argument("--route-stats", action="store_true", help="Enable expert counters and force eager EXL3 execution")
+    p_ren.add_argument("--spec-tokens", type=int, help="Fixed EXL3 draft depth. Use 0 to disable speculation")
     p_ren.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_eval = sub.add_parser("eval", help="Run quality, tool-calling, determinism, and KL gate against an endpoint")
@@ -336,7 +347,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.command == "validate":
         return cmd_validate(args.cluster_config)
     if args.command == "budget":
@@ -344,12 +356,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         return cmd_doctor(args.cluster_config, args.nodes, args.profile, args.live, args.sharded_disk)
     if args.command == "render":
-        return cmd_render(
-            args.cluster_config, args.nodes, args.profile, args.image, args.json,
-            bind_host=args.bind_host, restart_policy=args.restart_policy,
-            hf_cache_host_dir=args.hf_cache_dir, cache_host_dir=args.cache_dir,
-            route_stats=args.route_stats,
-        )
+        try:
+            return cmd_render(
+                args.cluster_config, args.nodes, args.profile, args.image, args.json,
+                bind_host=args.bind_host, restart_policy=args.restart_policy,
+                hf_cache_host_dir=args.hf_cache_dir, cache_host_dir=args.cache_dir,
+                route_stats=args.route_stats, spec_tokens=args.spec_tokens,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.command == "eval":
         return cmd_eval(
             args.base_url,

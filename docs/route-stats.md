@@ -41,7 +41,7 @@ from the chosen profile. Run from the repository root:
 run=$(mktemp -d "$PWD/route-run.XXXXXX")
 mkdir -p "$run/route-stats"
 ./bin/spark-ergo render --profile tp4-pcie-exl3-250-full-256k \
-  --route-stats --bind-host 127.0.0.1 --restart-policy no \
+  --route-stats --spec-tokens 7 --bind-host 127.0.0.1 --restart-policy no \
   --cache-dir "$run" > "$run/launch.sh"
 bash -e "$run/launch.sh"
 ```
@@ -57,16 +57,11 @@ route_dump() {
   timeout 30 bash -c 'until test -s "$1"; do sleep 0.2; done' \
     _ "$run/route-stats/$2.json"
 }
-route_dump dump-reset warmup
-# Run the training workload to completion.
-route_dump dump-reset train
-# Run a disjoint held-out workload to completion.
-route_dump dump held-out
-python3 scripts/route_stats_report.py \
-  "$run/route-stats/train.json" "$run/route-stats/held-out.json"
 ```
 
-The first dump clears startup/profile/health-check routes. Periodic
+Begin with `route_dump dump-reset warmup` to clear startup/profile/health-check routes.
+Use `route_dump dump-reset train` after the training workload and
+`route_dump dump held-out` after the held-out workload. Periodic
 snapshots are written every 60 s and cleanup attempts a final snapshot
 during orderly process exit. Use an explicit dump before container
 teardown, since a forced worker exit or SIGKILL can bypass Python
@@ -87,3 +82,56 @@ within its layer. Layers select whole experts in descending route-hit
 order, and mean cold touches uses all recorded layer calls as its
 denominator. Phase-specific rankings show separate potential masks.
 A production mask shared across phases requires a combined policy.
+
+## Endpoint smoke workloads and fixed-K sweep
+
+The following example is a smoke test for the counter workflow. For a
+resident-set study, replace the synthetic workload with representative,
+disjoint train and held-out traces that include long prefill and C1/C4/C8
+decode. Run these commands after the `route_dump` function above is defined:
+
+```bash
+profile=tp4-pcie-exl3-250-full-256k
+bench_route() {
+  python3 scripts/bench_endpoint.py --base-url http://127.0.0.1:8000 \
+    --model "amazon-ergo-$profile" --profile "$profile" \
+    --hardware "4x RTX PRO 6000 Blackwell" --concurrencies 1,4,8 \
+    --decode-tokens 512 --ignore-eos --skip-warmup --prefills 2048,8192 \
+    --decode-prompt "$2" --output "$run/$1-bench.json"
+}
+route_dump dump-reset warmup
+bench_route train "Implement and explain a bounded queue in C++20."
+route_dump dump-reset train
+bench_route held-out "Write a museum guide to the history of optical instruments."
+route_dump dump held-out
+python3 scripts/route_stats_report.py \
+  "$run/route-stats/train.json" "$run/route-stats/held-out.json"
+```
+
+For throughput, omit `--route-stats` and render a separate launch for
+each fixed K. For example, render K=5 as follows:
+
+```bash
+./bin/spark-ergo render --profile tp4-pcie-exl3-250-full-256k \
+  --spec-tokens 5 --bind-host 127.0.0.1 --restart-policy no \
+  --cache-dir "$run" > "$run/k5-launch.sh"
+```
+
+Valid explicit depths are 0–8 for the configured Ergo drafter. Depth 0
+disables speculation and omits the draft mount. Use the same context,
+prompts and decode token cap across the sweep, and launch each setting
+only in a free test window. The benchmark opens C4 and C8 streams from a
+common barrier. It records server usage and marks text-chunk-only results
+with unavailable token throughput. Per-request decode rate uses the span
+between first and last text events and subtracts one token from usage.
+This is an estimate when a single SSE event contains multiple tokens.
+
+## Local verification
+
+On 2026-12-08, `python3 -m unittest discover -s tests -v` ran on an
+x86_64 AMD EPYC 7232P against Part A (`f76d0fd`) with the benchmark
+changes applied. The run had 129 passes and 63 skips. It exercised
+control-file reset, report math and held-out selection, and concurrent
+C4/C8 streaming on loopback. The CPU tensor-counting test skipped because
+PyTorch was unavailable. The PCIe route and benchmark measurements above
+remain pending.
