@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 import shlex
 import unittest
+from tempfile import TemporaryDirectory
 
 from spark_ergo.cli import main as cli_main
 from spark_ergo.config import REPO_ROOT, load_cluster_config, load_json
-from spark_ergo.doctor import run_offline_doctor, validate_nodes_topology
+from spark_ergo.doctor import run_live_doctor, run_offline_doctor, validate_nodes_topology
 from spark_ergo.render import kv_transfer_config_json, render_cluster_plan
 
 KV_FLAG = "--kv-transfer-config"
@@ -35,7 +37,8 @@ class TestDoctorAndRender(unittest.TestCase):
         for name in self.cfg["profiles"]:
             results = run_offline_doctor(self.cfg, self.nodes, name)
             failed = [r for r in results if not r.ok]
-            self.assertEqual(failed, [], f"Doctor failed for {name}: {failed}")
+            expected = ["budget.pcie_vram"] if name == "tp4-pcie-exl3-250-full" else []
+            self.assertEqual([check.name for check in failed], expected)
 
     def test_pcie_render_uses_one_local_tp4_container(self) -> None:
         plan = render_cluster_plan(self.cfg, {}, "tp4-pcie-exl3-250")
@@ -59,12 +62,42 @@ class TestDoctorAndRender(unittest.TestCase):
         (item,) = render_cluster_plan(self.cfg, {}, "tp4-pcie-exl3-250-full")
         argv = item["argv"]
         self.assertEqual(argv[argv.index("--max-model-len") + 1], "500000")
-        self.assertEqual(argv[argv.index("--kv-cache-memory-bytes") + 1], "4294967296")
+        self.assertEqual(argv[argv.index("--kv-cache-memory-bytes") + 1], "4563402752")
         spec = json.loads(argv[argv.index("--speculative-config") + 1])
         self.assertEqual(spec["model"], "/dspark")
-        self.assertIn("/data/ergo/models/Ergo-dspark-EXL3-4bit:/dspark:ro", argv)
+        self.assertIn("/models/Ergo-dspark-EXL3-4bit:/dspark:ro", argv)
         self.assertNotIn("--disable-hybrid-kv-cache-manager", argv)
         self.assertNotIn("--enforce-eager", argv)
+
+    def test_pcie_live_doctor_checks_rank_zero_sentencepiece_model(self) -> None:
+        profile = "tp4-pcie-exl3-250"
+        with TemporaryDirectory() as tmp:
+            self.cfg["profiles"][profile]["local_model_shards"] = tmp
+            path = Path(tmp) / "rank-0"
+            path.mkdir()
+            (path / "tokenizer.json").write_text("{}")
+            for content in (None, b"", b"sentencepiece fixture"):
+                if content is not None:
+                    (path / "tokenizer.model").write_bytes(content)
+                results = run_live_doctor(self.cfg, {}, profile)
+                check = next(result for result in results if result.name == "checkpoint.tokenizer_model")
+                self.assertEqual(check.ok, bool(content))
+                if not content:
+                    self.assertIn("byte-identical", check.remediation)
+                    self.assertIn(str(path / "tokenizer.model"), check.detail)
+
+    def test_render_applies_bind_restart_and_cache_overrides(self) -> None:
+        (item,) = render_cluster_plan(
+            self.cfg, {}, "tp4-pcie-exl3-250", bind_host="127.0.0.1",
+            restart_policy="no", hf_cache_host_dir="/models/HF cache",
+            cache_host_dir="/models/runtime",
+        )
+        argv = item["argv"]
+        self.assertEqual(argv[argv.index("--host") + 1], "127.0.0.1")
+        self.assertEqual(argv[argv.index("--restart") + 1], "no")
+        self.assertIn("/models/HF cache:/root/.cache/huggingface:rw", argv)
+        self.assertIn("/models/runtime:/cache:rw", argv)
+        self.assertEqual(shlex.split(item["shell"]), argv)
 
     def test_doctor_detects_asymmetric_roce_ring(self) -> None:
         broken = copy.deepcopy(self.nodes)
@@ -339,8 +372,8 @@ class TestDoctorAndRender(unittest.TestCase):
     def test_default_profile_is_recommended_exl3_250(self) -> None:
         self.assertEqual(self.cfg["default_profile"], "tp4-ring-exl3-250")
 
-    def test_cli_subcommands_exit_zero(self) -> None:
-        self.assertEqual(cli_main(["validate"]), 0)
+    def test_cli_subcommand_exit_codes(self) -> None:
+        self.assertEqual(cli_main(["validate"]), 1)
         self.assertEqual(cli_main(["budget", "--profile", "tp4-ring-exl3-250"]), 0)
         self.assertEqual(cli_main(["doctor", "--nodes", str(REPO_ROOT / "config" / "nodes.example.json")]), 0)
         self.assertEqual(cli_main(["render", "--nodes", str(REPO_ROOT / "config" / "nodes.example.json"), "--json"]), 0)

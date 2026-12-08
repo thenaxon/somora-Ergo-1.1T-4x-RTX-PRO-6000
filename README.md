@@ -6,7 +6,7 @@ High-throughput vLLM + EXL3 serving stack for **Amazon Ergo (1.1T MoE, 55B activ
 
 Built for production OpenAI-compatible serving with full `vLLM` continuous batching, automatic prefix caching, native Ergo tool-calling and reasoning parsers, `K=7` full-vocab DSpark speculative decoding, and custom SM121 CUDA/Triton kernels.
 
-> **Hardware & OS Scope:** Engineered and validated specifically for **4× NVIDIA DGX Spark (GB10, `sm_121a`, 128 GB unified memory per node)** linked in a switchless 4-node RoCE ring, running the **stock 4 KiB DGX Spark OS kernel** (no custom 64 KiB kernel or `memory_saver` DKMS required). The single-host amd64/SM120 Stage 0 target is ready for hardware qualification. See the [cerebro port and bring-up checklist](docs/cerebro-port.md).
+> **Hardware & OS Scope:** Engineered and validated specifically for **4× NVIDIA DGX Spark (GB10, `sm_121a`, 128 GB unified memory per node)** linked in a switchless 4-node RoCE ring, running the **stock 4 KiB DGX Spark OS kernel** (no custom 64 KiB kernel or `memory_saver` DKMS required). The single-host amd64/SM120 profile has been measured at 262,144 tokens, including a 247,597-token retrieval prompt. The 500k profile is experimental. See the [PCIe port and bring-up checklist](docs/pcie-port.md).
 
 ---
 

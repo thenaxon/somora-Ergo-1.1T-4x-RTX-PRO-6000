@@ -23,3 +23,19 @@ docker run --rm --gpus=all --ipc=host --entrypoint python3 \
   -v "$(pwd)/tests:/tests:ro" \
   spark-ergo-exl3:dev -m unittest discover -s /tests -q
 ```
+
+### Bound extension build resources
+
+The EXL3 extension build defaults to `MAX_JOBS=2`. An unrestricted build on
+the PCIe host used all available CPU cores and exceeded 22 GiB of RAM. Start
+with 24 GiB available to the build and adjust from measured peak usage. Docker
+builders that support per-build limits can use:
+
+```bash
+docker build -m 24g --cpuset-cpus 0-3 --build-arg MAX_JOBS=2 -f docker/Dockerfile .
+```
+
+Choose CPU IDs available to the builder. If the builder ignores per-build
+limits, set memory and CPU limits on the builder itself. For the PCIe image
+use the additional architecture and base-image arguments in the
+[PCIe bring-up checklist](../docs/pcie-port.md).

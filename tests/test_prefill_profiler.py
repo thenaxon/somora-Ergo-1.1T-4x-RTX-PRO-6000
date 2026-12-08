@@ -10,8 +10,9 @@ import json
 import os
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
+
+from spark_ergo.config import REPO_ROOT
 
 from spark_ergo.vllm_plugin.prefill_profiler import (
     _module_tag,
@@ -21,7 +22,7 @@ from spark_ergo.vllm_plugin.prefill_profiler import (
 )
 
 _SPEC = importlib.util.spec_from_file_location(
-    "parse_prefill_trace", Path(__file__).resolve().parents[1] / "scripts" / "parse_prefill_trace.py"
+    "parse_prefill_trace", REPO_ROOT / "scripts" / "parse_prefill_trace.py"
 )
 ppt = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(ppt)

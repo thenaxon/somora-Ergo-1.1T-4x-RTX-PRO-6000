@@ -266,7 +266,7 @@ class TestTpMoeSlicing(unittest.TestCase):
             self.skipTest("torch not installed locally")
         from safetensors.torch import load_file
 
-        from scripts.shard_ergo_tp4 import _write_safetensors
+        from spark_ergo.tp_sharder import _write_safetensors
 
         mul1 = torch.tensor(12345, dtype=torch.int32)
         with TemporaryDirectory() as tmp:
@@ -281,7 +281,7 @@ class TestTpMoeSlicing(unittest.TestCase):
             self.skipTest("torch not installed locally")
         from safetensors.torch import load_file, save_file
 
-        from scripts.shard_ergo_tp4 import main
+        from spark_ergo.tp_sharder import main
 
         up = "model.layers.1.mlp.experts.3.up_proj"
         down = "model.layers.1.mlp.experts.3.down_proj"
@@ -297,6 +297,15 @@ class TestTpMoeSlicing(unittest.TestCase):
             src.mkdir()
             (src / "config.json").write_text(json.dumps({"hidden_size": 128, "moe_intermediate_size": 512}))
             (src / "tokenizer.json").write_text("{}")
+            with patch("sys.argv", [
+                "shard_ergo_tp4.py", "--src", str(src), "--dst", str(Path(tmp) / "missing"),
+                "--rank", "0",
+            ]), patch("sys.stderr") as stderr, self.assertRaises(SystemExit) as exc:
+                main()
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("tokenizer.model", "".join(call.args[0] for call in stderr.write.call_args_list))
+            self.assertFalse((Path(tmp) / "missing").exists())
+            (src / "tokenizer.model").write_bytes(b"sentencepiece fixture")
             expert_file = "model-experts-01.safetensors"
             dense_file = "model-dense-00001-of-00011.safetensors"
             save_file(tensors, src / expert_file)
@@ -312,6 +321,7 @@ class TestTpMoeSlicing(unittest.TestCase):
                 self.assertEqual(marker["moe_intermediate_size_local"], 128)
                 self.assertEqual((dst / dense_file).read_bytes(), (src / dense_file).read_bytes())
                 self.assertEqual((dst / "tokenizer.json").read_text(), "{}")
+                self.assertEqual((dst / "tokenizer.model").read_bytes(), b"sentencepiece fixture")
 
                 actual = load_file(dst / expert_file)
                 tiles = slice(rank * 8, (rank + 1) * 8)

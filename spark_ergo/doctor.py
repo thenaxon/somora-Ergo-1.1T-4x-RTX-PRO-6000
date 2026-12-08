@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from spark_ergo.budget import compute_profile_budget
-from spark_ergo.config import validate_cluster_config
+from spark_ergo.config import SINGLE_HOST_TRANSPORT, validate_cluster_config
 from spark_ergo.shard import compute_rank_shard_plan
+from spark_ergo.tokenizer import TOKENIZER_REMEDIATION, tokenizer_model_issue
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,24 @@ def run_offline_doctor(
 
     prof = cfg["profiles"][profile_name]
     budget = compute_profile_budget(cfg, profile_name)
+    if prof.get("transport") == SINGLE_HOST_TRANSPORT:
+        results.append(CheckResult(
+            name="budget.pcie_vram",
+            ok=budget.fits_container_limit,
+            detail=(f"Projected peak {budget.total_used_gib_per_rank:.2f}/"
+                    f"{budget.gpu_capacity_gib_per_rank:.2f} GiB/card"),
+            remediation="Measure and update runtime overhead before relying on this profile.",
+        ))
+        if budget.fits_context is not None:
+            results.append(CheckResult(
+                name="budget.kv_context",
+                ok=budget.fits_context,
+                detail=(f"KV pool {budget.kv_pool_gib_per_rank:.2f} GiB/card, "
+                        f"planned minimum {budget.minimum_kv_gib_per_rank:.2f} GiB/card"),
+                remediation="Set a pool sized for the configured context.",
+            ))
+        return results
+
     results.append(
         CheckResult(
             name="budget.container_limit",
@@ -173,11 +192,25 @@ def run_live_doctor(
 ) -> list[CheckResult]:
     """Read-only live SSH host checks across all Spark nodes for the selected profile."""
     results = run_offline_doctor(cfg, nodes_cfg, profile_name)
+    prof = cfg["profiles"].get(profile_name, {})
+    if prof.get("transport") == SINGLE_HOST_TRANSPORT:
+        if not results[0].ok:
+            return results
+        checkpoint = Path(prof["local_model_shards"]).expanduser()
+        # The API process always reads the shared tokenizer from rank 0.
+        path = checkpoint / "rank-0"
+        issue = tokenizer_model_issue(path)
+        results.append(CheckResult(
+            name="checkpoint.tokenizer_model",
+            ok=issue is None,
+            detail=issue or str(path / "tokenizer.model"),
+            remediation=TOKENIZER_REMEDIATION if issue else "",
+        ))
+        return results
     if any(not r.ok for r in results):
         return results
 
     host = cfg["host"]
-    prof = cfg["profiles"][profile_name]
     expected_page_size = int(prof.get("kernel_page_size", host["page_size"]))
     mem_saver_req = bool(prof.get("memory_saver_required", host["memory_saver_required"]))
 

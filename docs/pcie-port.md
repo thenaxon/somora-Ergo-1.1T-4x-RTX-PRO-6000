@@ -1,10 +1,10 @@
-# Stage 0 port to cerebro
+# Single-host PCIe port
 
-Cerebro uses one amd64 container and four local vLLM multiprocessing workers, each bound to one RTX PRO 6000 Blackwell Max-Q. The target is architecture-specific `sm_120a`, with CUDA capability `(12, 0)`. The first-light profile is `tp4-pcie-exl3-250`. The intended 500k-context profile is `tp4-pcie-exl3-250-full`. The stock Spark image and default recipe continue to select `sm_121a` and the four-node ring.
+The PCIe recipe uses one amd64 container and four local vLLM multiprocessing workers, each bound to one RTX PRO 6000 Blackwell Max-Q. The target is architecture-specific `sm_120a`, with CUDA capability `(12, 0)`. The first-light profile is `tp4-pcie-exl3-250`. The intended 500k-context profile is `tp4-pcie-exl3-250-full`. The stock Spark image and default recipe continue to select `sm_121a` and the four-node ring.
 
 ## Port audit
 
-Line references are to this working tree. Risk refers to bringing the corresponding feature to cerebro.
+The audit covers the single-host PCIe target.
 
 | Source | Assumption and action | Risk |
 | --- | --- | --- |
@@ -17,12 +17,12 @@ Line references are to this working tree. Risk refers to bringing the correspond
 | [fused_prefill_ops.py:66](../spark_ergo/vllm_plugin/fused_prefill_ops.py#L66), [fused_prefill_ops.py:90](../spark_ergo/vllm_plugin/fused_prefill_ops.py#L90), [fused_prefill_ops.py:150](../spark_ergo/vllm_plugin/fused_prefill_ops.py#L150), [ergo_exl3_model.py:1250](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1250) | ReLU² plus FP8 quantization and NoPE QK RMSNorm pick warps from shape or use four warps. Their gates check shape, dtype, CUDA and backend support. The NoPE wrapper still participates in eligible eager prefill. Confirm Triton and FP8 CUTLASS parity. | needs runtime check |
 | [expert_norm_triton.py:106](../spark_ergo/vllm_plugin/expert_norm_triton.py#L106), [kernels.py:273](../spark_ergo/vllm_plugin/kernels.py#L273), [kernels.py:318](../spark_ergo/vllm_plugin/kernels.py#L318) | Expert combine uses eight warps and a power-of-two hidden tile. Its PyTorch fallback is selected for first light. Test padded and masked routes and fused versus ordinary reduction before using the Triton combine in the full profile. | needs runtime check |
 | [sparknet_comm.py:27](../spark_ergo/vllm_plugin/sparknet_comm.py#L27), [sparknet_comm.py:158](../spark_ergo/vllm_plugin/sparknet_comm.py#L158), [__init__.py:56](../spark_ergo/vllm_plugin/__init__.py#L56) | Sparknet patches TP all-reduce and all-gather with size and capture-dependent Sparknet/PyNCCL choices. `SPARK_ERGO_SPARKNET=0` skips the patch. PCIe uses the stock vLLM group and transport selection, with RDMA disabled. The optional high-priority NCCL patch was tuned for overlap on the 48-SM GB10 and stays off. | safe |
-| [ergo_exl3_model.py:498](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L498), [ergo_exl3_model.py:768](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L768), [grouped_prefill.py:290](../spark_ergo/vllm_plugin/grouped_prefill.py#L290), [grouped_prefill.py:365](../spark_ergo/vllm_plugin/grouped_prefill.py#L365) | Ring-FP8-RS uses four TP ranks and three neighbor hops with PyTorch distributed NCCL P2P. The ring is logical and the implementation can run on a single host without Sparknet. Its serving dispatch is gated to 12.1, so PCIe starts on the ordinary path. | needs runtime check |
+| [ergo_exl3_model.py:498](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L498), [ergo_exl3_model.py:768](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L768), [grouped_prefill.py:290](../spark_ergo/vllm_plugin/grouped_prefill.py#L290), [grouped_prefill.py:365](../spark_ergo/vllm_plugin/grouped_prefill.py#L365) | Ring-FP8-RS uses four TP ranks and three neighbor hops with PyTorch distributed NCCL P2P. The ring is logical and the implementation can run on a single host without Sparknet. Its serving dispatch supports both Blackwell targets. PCIe profiles keep this feature disabled. | needs runtime check |
 | [ergo_exl3_model.py:427](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L427), [ergo_exl3_model.py:678](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L678) | The ordinary MoE paths pack route/shared partials and call vLLM TP ReduceScatter and AllGather or AllReduce. First light opts for AllReduce. The full profile tests the stock ReduceScatter/AllGather pair, including aligned decode batches. | needs runtime check |
 | [ergo_exl3_model.py:890](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L890), [ergo_exl3_model.py:1176](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1176) | wo/MoE overlap and cross-layer microbatch overlap assume the pipelined FP8 ring path and specific upstream vLLM block, attention and metadata APIs. Keep these paths off on PCIe. Porting the overlap to a different collective schedule would require new dependency and parity tests. | needs rewrite |
-| [scripts/shard_ergo_tp4.py:200](../scripts/shard_ergo_tp4.py#L200), [ergo_exl3_model.py:1383](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1383), [ergo_exl3_model.py:1464](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1464), [ergo_exl3_model.py:1631](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1631) | Spark mounts one rank directory at `/model` per node. PCIe mounts the parent, uses `rank-0` as shared model/config/tokenizer input, and resolves routed checkpoint data locally by the vLLM TP rank inside each worker. The direct path checks the shard marker and rejects fallback to the shared input iterator. | needs runtime check |
+| [TP sharder](../spark_ergo/tp_sharder.py), [ergo_exl3_model.py:1383](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1383), [ergo_exl3_model.py:1464](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1464), [ergo_exl3_model.py:1631](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1631) | Spark mounts one rank directory at `/model` per node. PCIe mounts the parent, uses `rank-0` as shared model/config/tokenizer input, and resolves routed checkpoint data locally by the vLLM TP rank inside each worker. The direct path checks the shard marker and rejects fallback to the shared input iterator. | needs runtime check |
 | [__init__.py:8](../spark_ergo/vllm_plugin/__init__.py#L8), [ergo_exl3_quant.py:70](../spark_ergo/vllm_plugin/ergo_exl3_quant.py#L70), [ergo_exl3_quant.py:394](../spark_ergo/vllm_plugin/ergo_exl3_quant.py#L394) | Explicit KV allocation retains the post-profile allocator flush originally added for UMA. Selected dense projections are converted online to FP8 and depend on vLLM's quantization and scaled-matmul kernels. Check the transient CUDA peak during BF16-to-FP8 conversion and the CUTLASS path on amd64. | needs runtime check |
-| [config/cluster.json:104](../config/cluster.json#L104), [render.py:171](../spark_ergo/render.py#L171), [doctor.py:181](../spark_ergo/doctor.py#L181) | Spark settings describe per-node UMA, RoCE devices and socket interfaces, a fixed CPU set, and historical 64 KiB kernel/memory-saver requirements. The newer Spark profiles already specify 4 KiB and skip memory-saver. PCIe uses a separate host configuration, standard Linux, no fixed CPU pinning, one OMP thread per EXL3 worker, shared host IPC and a single 224 GiB cgroup RAM cap with swap disabled for that cgroup. The cluster doctor, cluster rollout and generic EP4 disk planner remain Spark tools. Use the local checks below on cerebro. | safe |
+| [config/cluster.json:104](../config/cluster.json#L104), [render.py:171](../spark_ergo/render.py#L171), [doctor.py:181](../spark_ergo/doctor.py#L181) | Spark settings describe per-node UMA, RoCE devices and socket interfaces, a fixed CPU set, and historical 64 KiB kernel/memory-saver requirements. The newer Spark profiles already specify 4 KiB and skip memory-saver. PCIe uses a separate host configuration, standard Linux, no fixed CPU pinning, one OMP thread per EXL3 worker, shared host IPC and a single 224 GiB cgroup RAM cap with swap disabled for that cgroup. The cluster rollout and generic EP4 disk planner remain Spark tools. The PCIe doctor uses the local shard path. | safe |
 
 The three CUDA grids derive from workload geometry. No grid is fixed at 48 SMs. The Spark-specific checks and attention tuning stay selected by their existing target or profile. The `dgpp` reference does pin `121a` in its CMake build and has separate 48-SM tuning. The `exlr8` reference reports SM121 measurements. Neither is a dependency of this image.
 
@@ -30,7 +30,7 @@ The three CUDA grids derive from workload geometry. No grid is fixed at 48 SMs. 
 
 With the communicator patch disabled, attention output, row-parallel shared projections, embedding reductions, and vocab gathers use their normal vLLM paths. The plugin MoE's TP group calls are also handled by stock vLLM. Depending on the build and topology, vLLM can use its local custom all-reduce, PyNCCL, or stock distributed fallbacks. For diagnosis, test the serving command with `--disable-custom-all-reduce`; NCCL still chooses its available intra-host transport.
 
-The packed FP8 ring already sends via the TP group's NCCL device group. AllGather after the fused ring uses the normal vLLM wrapper. The first-light fallback is uncompressed TP MoE plus stock AllReduce. The full profile can use BF16 grouped projection and standard ReduceScatter plus AllGather. To enable the **FP8 ring** after qualification, extend the capability gates for both the regular and pipelined ring dispatch on 12.0, verify the compiled libraries, and run the four-local-rank NCCL ring parity tests. A topology-independent **compressed** collective would require gathering/transferring the encoded rows and reducing with per-block scales, or a new fused transport-aware implementation. Summing the packed bytes with NCCL would produce invalid results.
+The packed FP8 ring already sends via the TP group's NCCL device group. AllGather after the fused ring uses the normal vLLM wrapper. The first-light fallback is uncompressed TP MoE plus stock AllReduce. The full profile can use BF16 grouped projection and standard ReduceScatter plus AllGather. To enable the **FP8 ring** after qualification, verify the compiled libraries and run the four-local-rank NCCL ring parity tests. A topology-independent **compressed** collective would require gathering/transferring the encoded rows and reducing with per-block scales, or a new fused transport-aware implementation. Summing the packed bytes with NCCL would produce invalid results.
 
 Decode ReduceScatter/AllGather already has the non-Sparknet implementation through vLLM's TP wrappers. At the configured threshold of 16 rows it can run on TP-aligned captured batches. Eager prefill can pad tail rows and trim the gathered result. Check both stock communicator operations under graph capture with the actual amd64 base. If the communicator rejects capture, use `SPARK_ERGO_DECODE_RS_MIN_TOKENS=0` to skip graph-time RS/AG, or `SPARK_ERGO_TP_MOE_PREFILL_RS=0` to use AllReduce for the whole MoE path.
 
@@ -39,6 +39,7 @@ Decode ReduceScatter/AllGather already has the non-Sparknet implementation throu
 Every rank holds an intermediate-width slice of all 256 experts. The existing TP sharder writes a matching marker to each output directory and hardlinks the identical Mia dense files when source and target share a filesystem. Expect roughly 316 GiB of additional expert slices plus any dense copies. Cross-filesystem copies can require about 190 GiB more for dense files across the four ranks. If a shard is recopied from a changed checkpoint, use a fresh output directory so resumable output cannot mix checkpoint revisions.
 
 The raw 2.5 bpw target has about 315.75 GiB of expert tensors and 47.50 GiB of dense tensors.
+First light measured 91,886 MiB/card, which sets its 89.73 GiB budget baseline.
 The full-profile loader reported 89.16 GiB/card. The budget splits that figure into 88.72 GiB
 target weights and a nominal 0.44 GiB of TP-sharded draft weights. This split is an estimate
 until allocation tracing separates weights from replicated buffers. The measured 256k profile
@@ -79,13 +80,15 @@ also needs pages for scheduling, alignment, speculation and sliding-window bound
 The stock image reported a minimum of 2.59 GiB at 262,144 and 4.41 GiB at 500,000, with
 11 padding layers and group block sizes 128, 128, 128, 128, 64. The padding warning is
 consistent with 16-wide groups for the target and five draft layers padded to 16. The
-budget estimates ~0.344 GiB/card of savings from eliminating 11 BF16 draft-window equivalents,
-for an estimated 4.07 GiB engine minimum at 500k. Verify the actual specs and minimum from
-the image, including the draft window and block geometry.
+compact layout can remove eight of those padding layers for an estimated 0.25 GiB/card
+saving and a 4.16 GiB engine minimum at 500k. A zero-padding common group width would
+split the five drafter layers across groups. The proposer requires them to stay together
+for shared attention metadata. Verify the actual specs and minimum from the image,
+including the draft window and block geometry. [vLLM proposer requirement](https://docs.vllm.ai/en/v0.22.1/api/vllm/v1/spec_decode/llm_base_proposer/)
 
 | Control | 500k experiment and expected change |
 | --- | --- |
-| `SPARK_ERGO_EXACT_KV_GROUPS` | On in the target. For equal physical page sizes, share the same pool with equal-width groups sized by the GCD of the spec counts. The target alone has a clean 16 + 3×16 layout. The five draft layers reduce the common width to one, creating 69 groups if these are the only specs. This trades scheduler/prefix bookkeeping for an estimated 0.344 GiB in KV minimum. Turn it off with `0` to compare stock grouping. [vLLM grouping implementation](https://docs.vllm.ai/en/v0.24.0/api/vllm/v1/core/kv_cache_utils/) |
+| `SPARK_ERGO_COMPACT_KV_GROUPS` | On in the target. For equal physical page sizes with 16 global, 48 local and five draft layers, select eight-layer groups. Two global groups and six local groups fill their slots, and one draft group uses five of eight. This adds four block tables relative to stock and saves an estimated 0.25 GiB in KV minimum. Turn it off with `0` to compare stock grouping. [vLLM grouping implementation](https://docs.vllm.ai/en/v0.24.0/api/vllm/v1/core/kv_cache_utils/) |
 | `SPARK_ERGO_PROMPT_LOGPROB_CHUNK_ROWS` | 64 in the target. Keep the upstream scoring path and join results along the token dimension. A single gathered BF16 vocab tensor falls from 512 MiB at 1024 rows to 32 MiB at 64 rows. FP32 uses twice those sizes. Multiple transient tensors can coexist. This path can also run for requested prompt logprobs at runtime. Collectives per scored token increase. Use 0 for stock chunking. All-vocab requested outputs can still demand substantial result memory. [vLLM prompt-logprob implementation](https://docs.vllm.ai/en/stable/api/vllm/v1/worker/gpu/sample/prompt_logprob/) |
 | `max_num_batched_tokens` | 512 in the target, down from 1024. Token-linear scratch can halve, including 256 MiB per full-vocab BF16 buffer when using stock prompt scoring. The logits savings overlap the preceding control. Measure the remaining workspace by stage and check TTFT. |
 | `max_num_seqs`, `decode_cudagraph_capture_request_sizes`, `enforce_eager` | Keep eight sequences and capture sizes 1, 2, 4, 8 initially. Try 1, 2, 4 captures or eager as diagnosis. Savings depend on the graph pool and there is no measured estimate yet. Reducing the sequence cap loses eight-way concurrency and reduces target window payload by roughly 12 MiB per removed active sequence plus draft and scheduler space. |
@@ -104,13 +107,14 @@ The former failed capacity validation and the latter OOMed before readiness.
 - All three `sm_120a` libraries, including BF16 shared-memory layout, FP8 occupancy, and decode tile widths and register pressure. The `UNVERIFIED(sm_120)` annotations identify these checks in code.
 - Four local rank directories and direct loading, stock PCIe TP collectives, fused Triton and load-time FP8 numerical behavior, graph capture, and host and VRAM peaks.
 - Hybrid KV capacity and eviction, DSpark and long-context quality, and PCIe performance.
+- `UNVERIFIED(sm_120)` FP8 dense tests and opt-in FP8 compact and ring dispatch. The Triton attention patch keeps its GB10 gate for its tile/split-K scratch tuning. The PCIe serving profiles use upstream attention and keep FP8 ring off.
 
-## Bring-up checklist for Hans
+## Bring-up checklist
 
 1. **Build the image from the repository root.** This step can run while the GPUs serve their current workload.
 
    ```bash
-   docker build --platform linux/amd64 --progress=plain -f docker/Dockerfile \
+   docker build -m 24g --cpuset-cpus 0-3 --platform linux/amd64 --progress=plain -f docker/Dockerfile \
      --build-arg BASE_IMAGE=docker.io/vllm/vllm-openai:amazon-fmr-ergo \
      --build-arg CUDA_ARCH=sm_120a --build-arg TORCH_ARCH=12.0a \
      --build-arg WITH_SPARKNET=0 -t spark-ergo-sm120:dev .
@@ -126,16 +130,22 @@ The former failed capacity validation and the latter OOMed before readiness.
 2. **Prepare the four TP shards.** Confirm the two local checkpoints, then run the CPU sharder sequentially. The draft uses its original directory.
 
    ```bash
-   test -r /data/ergo/models/Ergo-dspark-EXL3-4bit/config.json
-   df -h /data/ergo
+   test -r /models/Ergo-dspark-EXL3-4bit/config.json
+   df -h /models
    docker run --rm --entrypoint bash \
-     -v /data/ergo:/data/ergo:rw spark-ergo-sm120:dev -ec '
+     -v /models:/models:rw spark-ergo-sm120:dev -ec '
        for rank in 0 1 2 3; do
          python3 scripts/shard_ergo_tp4.py --tp-size 4 --rank "$rank" \
-           --src /data/ergo/models/Ergo-1.1T-EXL3-4x-DGX-Sparks \
-           --dst "/data/ergo/sharded/ergo-mia-exl3-2.50bpw-tp4/rank-$rank"
+           --src /models/Ergo-1.1T-EXL3-4x-DGX-Sparks \
+           --dst "/models/ergo-exl3-250-tp4/rank-$rank"
        done'
    ```
+
+   The target pack must contain a readable, nonempty `tokenizer.model`. For a pack
+   that ships only `tokenizer.json`, use a complete local Ergo pack with a byte-identical
+   `tokenizer.json`. Compare with `cmp` before copying the SentencePiece model to the
+   source directory, then run or resume sharding. `doctor --live` checks the resulting
+   `rank-0/tokenizer.model`, which is the tokenizer used by the API process.
 
    Expect four `[shard-tp4 rank=N] DONE` lines and four `spark_ergo_tp_shard.json` markers with matching ranks, size 4 and local width 1024. Watch for `no Ergo EXL3 expert shards`, `No space left on device` or interrupted writes leaving temporary files.
 
@@ -154,12 +164,13 @@ The former failed capacity validation and the latter OOMed before readiness.
 4. **Launch first light.** Confirm four compatible cards with `nvidia-smi` and inspect PCIe connectivity with `nvidia-smi topo -m`. Free all four GPUs and port 8000 during the agreed test window. Render and run the single launch command.
 
    ```bash
-   ./bin/spark-ergo render --profile tp4-pcie-exl3-250
-   ./bin/spark-ergo render --profile tp4-pcie-exl3-250 | bash -e
-   docker logs -f spark-ergo-cerebro
+   ./bin/spark-ergo doctor --profile tp4-pcie-exl3-250 --live
+   ./bin/spark-ergo render --profile tp4-pcie-exl3-250 \
+     --bind-host 127.0.0.1 --restart-policy no \
+     --hf-cache-dir /models/cache/huggingface --cache-dir /models/cache/runtime
    ```
 
-   Expect ranks 0–3 to initialize, `fast-loaded` progress from all workers, a CUDA cache flush after profiling, and the API server to become ready. Verify `curl -fsS http://127.0.0.1:8000/v1/models` lists `amazon-ergo-tp4-pcie-exl3-250`. Capture per-card VRAM and cgroup peak during startup. Look for `Missing TP shard marker`, `TP4 shard mismatch`, `Missing Mia checkpoint parameters`, NCCL hangs or P2P warnings, CUDA OOM, cgroup `oom_kill`, and reported KV capacity below 8192.
+   Review and run the rendered command once the four cards have sufficient free memory. Expect ranks 0–3 to initialize, `fast-loaded` progress from all workers, a CUDA cache flush after profiling, and the API server to become ready. Verify `curl -fsS http://127.0.0.1:8000/v1/models` lists `amazon-ergo-tp4-pcie-exl3-250`. Capture per-card VRAM and cgroup peak during startup. Look for `Missing TP shard marker`, `TP4 shard mismatch`, `Missing Mia checkpoint parameters`, NCCL hangs or P2P warnings, CUDA OOM, cgroup `oom_kill`, and reported KV capacity below 8192.
 
 5. **Run the quality gate.**
 
@@ -167,7 +178,7 @@ The former failed capacity validation and the latter OOMed before readiness.
    mkdir -p manifests/evals
    ./bin/spark-ergo eval --base-url http://127.0.0.1:8000 \
      --model amazon-ergo-tp4-pcie-exl3-250 \
-     --output manifests/evals/cerebro-first-light.json
+     --output manifests/evals/pcie-first-light.json
    ```
 
    Expect exit 0 and `PASS` for the six-task gate with determinism. Save the manifest for later comparisons. If a matching Spark reference manifest exists, pass it with `--reference` on a separate run. Tool-call failures, mismatched greedy transcripts, repetition, or large KL changes warrant investigating before throughput testing.
@@ -177,7 +188,8 @@ The former failed capacity validation and the latter OOMed before readiness.
    ```bash
    python3 scripts/bench_endpoint.py --base-url http://127.0.0.1:8000 \
      --model amazon-ergo-tp4-pcie-exl3-250 --concurrencies 1,2 \
-     --prefills 512,2048,4096 --output manifests/evals/cerebro-first-light-bench.json
+     --prefills 512,2048,4096 --output manifests/evals/pcie-first-light-bench.json
+   ./bin/spark-ergo render --profile tp4-pcie-exl3-250-full-256k
    ./bin/spark-ergo budget --profile tp4-pcie-exl3-250-full
    ./bin/spark-ergo render --profile tp4-pcie-exl3-250-full
    ```

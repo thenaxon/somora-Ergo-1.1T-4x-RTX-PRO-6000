@@ -329,6 +329,7 @@ def install_sm121_triton_attn_patch() -> None:
         from vllm.v1.attention.ops import triton_unified_attention as tua
     except Exception:
         return
+    # GB10-specific tile and Split-K scratch policy. SM120 uses upstream tuning.
     if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (12, 1):
         return
 

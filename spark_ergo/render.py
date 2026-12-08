@@ -36,6 +36,7 @@ def build_vllm_serve_args(
     *,
     rank: int = 0,
     head_ip: str | None = None,
+    bind_host: str = "0.0.0.0",
 ) -> list[str]:
     """Build exact vllm serve CLI args for Amazon-FMR/Ergo (+ optional Ergo-dspark)."""
     prof = cfg["profiles"][profile_name]
@@ -155,7 +156,7 @@ def build_vllm_serve_args(
             ]
         )
     if rank == 0:
-        args.extend(["--host", "0.0.0.0", "--port", "8000"])
+        args.extend(["--host", bind_host, "--port", "8000"])
     else:
         args.append("--headless")
     stream = prof.get("expert_streaming", {})
@@ -169,7 +170,10 @@ def build_vllm_serve_args(
     return args
 
 
-def build_tensorfold_args(cfg: dict[str, Any], profile_name: str, model_path: str, drafter_path: str) -> list[str]:
+def build_tensorfold_args(
+    cfg: dict[str, Any], profile_name: str, model_path: str, drafter_path: str,
+    *, bind_host: str = "0.0.0.0",
+) -> list[str]:
     """Build TensorFold native server launch args for backend comparison."""
     prof = cfg["profiles"][profile_name]
     return [
@@ -187,7 +191,7 @@ def build_tensorfold_args(cfg: dict[str, Any], profile_name: str, model_path: st
         "--kv-dtype",
         str(prof["kv_cache_dtype"]),
         "--host",
-        "0.0.0.0",
+        bind_host,
         "--port",
         "8000",
     ]
@@ -219,6 +223,9 @@ def render_rank_command(
     image: str | None = None,
     hf_cache_host_dir: str = "$HOME/.cache/huggingface",
     cache_host_dir: str = "$HOME/spark-ergo-cache",
+    *,
+    bind_host: str = "0.0.0.0",
+    restart_policy: str = "unless-stopped",
 ) -> dict[str, Any]:
     """Render deterministic docker run command and env for a single rank."""
     prof = cfg["profiles"][profile_name]
@@ -338,9 +345,9 @@ def render_rank_command(
         "run",
         "-d",
         "--name",
-        "spark-ergo-cerebro" if single_host else f"spark-ergo-r{rank}",
+        "spark-ergo-pcie" if single_host else f"spark-ergo-r{rank}",
         "--restart",
-        "unless-stopped",
+        restart_policy,
         *docker_run_args,
         "-v",
         f"{hf_cache_host_dir}:/root/.cache/huggingface:rw",
@@ -368,7 +375,7 @@ def render_rank_command(
         inner_cmd = build_dgpp_args(cfg, profile_name, model_ref, drafter_ref)
         full_cmd = inner_cmd
     elif engine == "tensorfold-native":
-        inner_cmd = build_tensorfold_args(cfg, profile_name, model_ref, drafter_ref)
+        inner_cmd = build_tensorfold_args(cfg, profile_name, model_ref, drafter_ref, bind_host=bind_host)
         full_cmd = docker_cmd + inner_cmd
     else:
         inner_cmd = build_vllm_serve_args(
@@ -378,6 +385,7 @@ def render_rank_command(
             drafter_ref,
             rank=rank,
             head_ip=head_ip,
+            bind_host=bind_host,
         )
         full_cmd = docker_cmd + inner_cmd
     return {
@@ -402,7 +410,19 @@ def render_cluster_plan(
     nodes_cfg: dict[str, Any],
     profile_name: str,
     image: str | None = None,
+    *,
+    bind_host: str = "0.0.0.0",
+    restart_policy: str = "unless-stopped",
+    hf_cache_host_dir: str = "$HOME/.cache/huggingface",
+    cache_host_dir: str = "$HOME/spark-ergo-cache",
 ) -> list[dict[str, Any]]:
     prof = cfg["profiles"][profile_name]
     tp = 1 if prof.get("transport") == SINGLE_HOST_TRANSPORT else int(prof["tp_size"])
-    return [render_rank_command(cfg, nodes_cfg, profile_name, rank=r, image=image) for r in range(tp)]
+    return [
+        render_rank_command(
+            cfg, nodes_cfg, profile_name, rank=rank, image=image,
+            bind_host=bind_host, restart_policy=restart_policy,
+            hf_cache_host_dir=hf_cache_host_dir, cache_host_dir=cache_host_dir,
+        )
+        for rank in range(tp)
+    ]

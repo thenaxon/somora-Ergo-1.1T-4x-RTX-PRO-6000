@@ -280,7 +280,7 @@ def _require_sm121_vllm(test: unittest.TestCase):
         test.skipTest("torch not installed locally")
     if not torch.cuda.is_available():
         test.skipTest("CUDA is required")
-    if torch.cuda.get_device_capability(0) != (12, 1):
+    if torch.cuda.get_device_capability(0) not in ((12, 0), (12, 1)):
         test.skipTest("SM121 is required")
     try:
         from vllm import _custom_ops as ops

@@ -109,11 +109,12 @@ def cmd_budget(cfg_path: Path, profile: str | None, as_json: bool) -> int:
 
 def cmd_doctor(cfg_path: Path, nodes_path: Path | None, profile: str | None, live: bool, sharded_disk: bool) -> int:
     cfg = load_cluster_config(cfg_path)
-    resolved_nodes = _resolve_nodes_path(nodes_path)
-    nodes_cfg = load_json(resolved_nodes)
     prof_name = profile or cfg["default_profile"]
-
-    print(f"Doctor profile={prof_name} nodes={resolved_nodes} mode={'live' if live else 'offline'}")
+    single_host = cfg["profiles"].get(prof_name, {}).get("transport") == SINGLE_HOST_TRANSPORT
+    resolved_nodes = None if single_host else _resolve_nodes_path(nodes_path)
+    nodes_cfg = {} if single_host else load_json(resolved_nodes)
+    location = "local PCIe host" if single_host else f"nodes={resolved_nodes}"
+    print(f"Doctor profile={prof_name} {location} mode={'live' if live else 'offline'}")
     results = (
         run_live_doctor(cfg, nodes_cfg, prof_name, sharded_disk=sharded_disk)
         if live
@@ -136,13 +137,22 @@ def cmd_render(
     profile: str | None,
     image: str | None,
     as_json: bool,
+    *,
+    bind_host: str = "0.0.0.0",
+    restart_policy: str = "unless-stopped",
+    hf_cache_host_dir: str = "$HOME/.cache/huggingface",
+    cache_host_dir: str = "$HOME/spark-ergo-cache",
 ) -> int:
     cfg = load_cluster_config(cfg_path)
     prof_name = profile or cfg["default_profile"]
     single_host = cfg["profiles"][prof_name].get("transport") == SINGLE_HOST_TRANSPORT
     nodes_cfg = {} if single_host else load_json(_resolve_nodes_path(nodes_path))
 
-    plan = render_cluster_plan(cfg, nodes_cfg, prof_name, image=image)
+    plan = render_cluster_plan(
+        cfg, nodes_cfg, prof_name, image=image, bind_host=bind_host,
+        restart_policy=restart_policy, hf_cache_host_dir=hf_cache_host_dir,
+        cache_host_dir=cache_host_dir,
+    )
     if as_json:
         print(json.dumps(plan, indent=2))
         return 0
@@ -286,6 +296,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--profile", default=None, help="Profile to render (default from cluster.json)")
     p_ren.add_argument("--nodes", type=Path, default=None, help="Node map JSON")
     p_ren.add_argument("--image", default=None, help="Override container image tag")
+    p_ren.add_argument("--bind-host", default="0.0.0.0", help="vLLM API bind address")
+    p_ren.add_argument("--restart-policy", default="unless-stopped", help="Docker restart policy")
+    p_ren.add_argument("--hf-cache-dir", default="$HOME/.cache/huggingface", help="Host Hugging Face cache directory")
+    p_ren.add_argument("--cache-dir", default="$HOME/spark-ergo-cache", help="Host runtime cache directory")
     p_ren.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_eval = sub.add_parser("eval", help="Run quality, tool-calling, determinism, and KL gate against an endpoint")
@@ -325,7 +339,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         return cmd_doctor(args.cluster_config, args.nodes, args.profile, args.live, args.sharded_disk)
     if args.command == "render":
-        return cmd_render(args.cluster_config, args.nodes, args.profile, args.image, args.json)
+        return cmd_render(
+            args.cluster_config, args.nodes, args.profile, args.image, args.json,
+            bind_host=args.bind_host, restart_policy=args.restart_policy,
+            hf_cache_host_dir=args.hf_cache_dir, cache_host_dir=args.cache_dir,
+        )
     if args.command == "eval":
         return cmd_eval(
             args.base_url,

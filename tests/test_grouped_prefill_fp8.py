@@ -6,6 +6,8 @@ import os
 import re
 import unittest
 from pathlib import Path
+
+import spark_ergo
 from unittest import mock
 
 
@@ -184,7 +186,7 @@ class TestFp8GemmSmemBanks(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        src = (Path(__file__).resolve().parents[1] / "spark_ergo" / "csrc" / "grouped_prefill_fp8.cu").read_text()
+        src = (Path(spark_ergo.__file__).resolve().parent / "csrc" / "grouped_prefill_fp8.cu").read_text()
         cls.c = {name: int(re.search(rf"constexpr int {name} = (\d+);", src).group(1))
                  for name in ("BLOCK_N", "BLOCK_K", "SEGMENT_ROWS", "A_SWZ_SHIFT", "EPI_PAD", "EPI_ROWS")}
         # Both A sites (cp.async write, ldmatrix read) must use the same swizzle.
@@ -239,7 +241,7 @@ class TestFp8GemmPipeline(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        src = (Path(__file__).resolve().parents[1] / "spark_ergo" / "csrc" / "grouped_prefill_fp8.cu").read_text()
+        src = (Path(spark_ergo.__file__).resolve().parent / "csrc" / "grouped_prefill_fp8.cu").read_text()
         cls.stages = int(re.search(r"constexpr int STAGES = (\d+);", src).group(1))
         # Groups allowed pending: the pre-loop wait (before B(0) is decoded), then the in-loop wait.
         cls.waits = [cls.stages - int(w) for w in re.findall(r"cp_async_wait<STAGES - (\d+)>\(\)", src)]

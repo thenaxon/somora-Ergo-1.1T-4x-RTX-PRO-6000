@@ -353,9 +353,12 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
         use_fp8_prefill = (
             not capturing
             and num_tokens >= fp8_min_tokens
-            and os.environ.get("SPARK_ERGO_FP8_PREFILL", "1") == "1"
             and x.is_cuda
-            and torch.cuda.get_device_capability(x.device) == (12, 1)
+            and os.environ.get(
+                "SPARK_ERGO_FP8_PREFILL",
+                "1" if torch.cuda.get_device_capability(x.device) == (12, 1) else "0",
+            ) == "1"
+            and torch.cuda.get_device_capability(x.device) in ((12, 0), (12, 1))
             and self.mcg != self.mul1
             and 2 <= self.k_up <= 4
             and 2 <= self.k_down <= 4
@@ -503,7 +506,7 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
             and os.environ.get("SPARK_ERGO_FP8_RING_RS", "0") == "1"
             and os.environ.get("SPARK_ERGO_TP_MOE_PREFILL_RS", "1") == "1"
             and x.is_cuda
-            and torch.cuda.get_device_capability(x.device) == (12, 1)
+            and torch.cuda.get_device_capability(x.device) in ((12, 0), (12, 1))
             and self.mcg != self.mul1
             and 2 <= self.k_up <= 4
             and 2 <= self.k_down <= 4
@@ -777,7 +780,7 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
             and os.environ.get("SPARK_ERGO_FP8_PREFILL", "0") == "1"
             and os.environ.get("SPARK_ERGO_FP8_RING_RS", "0") == "1"
             and os.environ.get("SPARK_ERGO_TP_MOE_PREFILL_RS", "1") == "1"
-            and torch.cuda.get_device_capability(x.device) == (12, 1)
+            and torch.cuda.get_device_capability(x.device) in ((12, 0), (12, 1))
             and self.mcg != self.mul1
             and 2 <= self.k_up <= 4
             and 2 <= self.k_down <= 4
