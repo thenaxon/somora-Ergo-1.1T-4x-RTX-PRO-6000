@@ -37,6 +37,35 @@ class TestDoctorAndRender(unittest.TestCase):
             failed = [r for r in results if not r.ok]
             self.assertEqual(failed, [], f"Doctor failed for {name}: {failed}")
 
+    def test_pcie_render_uses_one_local_tp4_container(self) -> None:
+        plan = render_cluster_plan(self.cfg, {}, "tp4-pcie-exl3-250")
+        self.assertEqual(len(plan), 1)
+        argv = plan[0]["argv"]
+        self.assertEqual(argv[:2], ["docker", "run"])
+        self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "4")
+        self.assertEqual(argv[argv.index("--distributed-executor-backend") + 1], "mp")
+        self.assertIn(":/model:ro", " ".join(argv))
+        self.assertIn("/model/rank-0", argv)
+        self.assertIn("SPARK_ERGO_TP_SHARD_ROOT=/model", argv)
+        self.assertIn("SPARK_ERGO_SPARKNET=0", argv)
+        self.assertIn("--memory=240518168576", argv)
+        self.assertIn("--enforce-eager", argv)
+        self.assertIn("--disable-hybrid-kv-cache-manager", argv)
+        for absent in ("--nnodes", "--node-rank", "--master-addr", "--speculative-config", "/dev/infiniband"):
+            self.assertNotIn(absent, " ".join(argv))
+        self.assertFalse(any(arg.startswith(("SPARKNET_", "--cpuset-cpus=")) for arg in argv))
+
+    def test_pcie_full_render_enables_hybrid_kv_and_local_draft(self) -> None:
+        (item,) = render_cluster_plan(self.cfg, {}, "tp4-pcie-exl3-250-full")
+        argv = item["argv"]
+        self.assertEqual(argv[argv.index("--max-model-len") + 1], "500000")
+        self.assertEqual(argv[argv.index("--kv-cache-memory-bytes") + 1], "4294967296")
+        spec = json.loads(argv[argv.index("--speculative-config") + 1])
+        self.assertEqual(spec["model"], "/dspark")
+        self.assertIn("/data/ergo/models/Ergo-dspark-EXL3-4bit:/dspark:ro", argv)
+        self.assertNotIn("--disable-hybrid-kv-cache-manager", argv)
+        self.assertNotIn("--enforce-eager", argv)
+
     def test_doctor_detects_asymmetric_roce_ring(self) -> None:
         broken = copy.deepcopy(self.nodes)
         broken["nodes"][1]["roce_peer_hcas"].pop("0")

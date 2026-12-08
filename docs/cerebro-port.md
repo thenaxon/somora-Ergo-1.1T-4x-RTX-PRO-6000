@@ -1,0 +1,135 @@
+# Stage 0 port to cerebro
+
+Cerebro uses one amd64 container and four local vLLM multiprocessing workers, each bound to one RTX PRO 6000 Blackwell Max-Q. The target is architecture-specific `sm_120a`, with CUDA capability `(12, 0)`. The first-light profile is `tp4-pcie-exl3-250`. The intended 500k-context profile is `tp4-pcie-exl3-250-full`. The stock Spark image and default recipe continue to select `sm_121a` and the four-node ring.
+
+## Port audit
+
+Line references are to this working tree. Risk refers to bringing the corresponding feature to cerebro.
+
+| Source | Assumption and action | Risk |
+| --- | --- | --- |
+| [Dockerfile:11](../docker/Dockerfile#L11), [Dockerfile:35](../docker/Dockerfile#L35), [Dockerfile:65](../docker/Dockerfile#L65) | The default image digest selects the Spark base. Use the amd64 Ergo tag and matching `CUDA_ARCH=sm_120a` and `TORCH_ARCH=12.0a`. One Dockerfile shares the pinned sources, build dependencies and patched headers. `WITH_SPARKNET=0` omits the Sparknet proxy and RDMA package set. Check the amd64 CUDA 13 development packages, Python include layout, and inherited vLLM serving entry point. | needs runtime check |
+| [Dockerfile:56](../docker/Dockerfile#L56), [kernels.py:19](../spark_ergo/vllm_plugin/kernels.py#L19), [kernels.py:42](../spark_ergo/vllm_plugin/kernels.py#L42) | The pinned vcruz305 fork provides mixed-K EXL3 and the codebooks, and is external to this checkout. Verify that its editable build or import-time compiler consumes the Torch arch list and emits `sm_120a`. The wrapper gets the SM count from `g_get_num_sms(device)`. Shape IDs for 32/48/64 rows refer to tiles, and their compatibility comes from the extension. Audit the actual compiler lines for baked-in `121a` or ARM options. If the fork overrides Torch flags, patch its build-file arch selection while retaining the fork revision and kernel APIs. | needs runtime check |
+| [grouped_prefill.cu:129](../spark_ergo/csrc/grouped_prefill.cu#L129), [grouped_prefill.cu:178](../spark_ergo/csrc/grouped_prefill.cu#L178), [kernels.py:529](../spark_ergo/vllm_plugin/kernels.py#L529) | BF16-input grouped prefill uses EXL3 header MMA and tile-output helpers, thread-only launch bounds, and a dynamic shared-memory tile checked against 48 KiB. The 48-row branch is a tile width. The grid follows segment count and projection width. The full profile allows the BF16 path on either capability. Check shared-memory layout and register spills on the new target. | needs runtime check |
+| [grouped_prefill_fp8.cu:15](../spark_ergo/csrc/grouped_prefill_fp8.cu#L15), [grouped_prefill_fp8.cu:63](../spark_ergo/csrc/grouped_prefill_fp8.cu#L63), [grouped_prefill_fp8.cu:631](../spark_ergo/csrc/grouped_prefill_fp8.cu#L631), [grouped_prefill_fp8.cu:885](../spark_ergo/csrc/grouped_prefill_fp8.cu#L885) | FP8 uses E4M3 conversion, FP8 MMA, `ldmatrix`, `cp.async`, 256 threads and five pipeline stages. Dynamic shared memory is about 31 KiB up, 34.5 KiB TP4 down and 46.5 KiB EP4 down. The common per-block limit stays at 48 KiB. The GB10 occupancy assertion assumes 100 KiB per SM, 1 KiB reserved per CTA and two CTAs per SM. The `sm_120a` build selects out of that assertion. The two-CTA launch-bounds register target and existing tiles remain starting points for measurement on PCIe. Check compilation, numerical parity, registers and achieved residency. | needs runtime check |
+| [decode_moe_sm121.cu:15](../spark_ergo/csrc/decode_moe_sm121.cu#L15), [decode_moe_sm121.cu:468](../spark_ergo/csrc/decode_moe_sm121.cu#L468), [decode_moe_sm121.cu:541](../spark_ergo/csrc/decode_moe_sm121.cu#L541), [ergo_exl3_model.py:626](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L626) | Decode has 256 projection threads, four stages and 128/256-column tiles. Projection dynamic shared memory is 12/20 KiB, with thread-only launch bounds. Worklist launch sizes are 128/256/512 threads and grid sizes derive from routes and dimensions. The full profile opts into the existing ABI on `(12, 0)`. Compare mixed-width routes, large-activation scaling, both tile widths and graph replay. | needs runtime check |
+| [triton_attn_sm121.py:42](../spark_ergo/vllm_plugin/triton_attn_sm121.py#L42), [triton_attn_sm121.py:142](../spark_ergo/vllm_plugin/triton_attn_sm121.py#L142), [triton_attn_sm121.py:321](../spark_ergo/vllm_plugin/triton_attn_sm121.py#L321) | GB10-only attention patch optimizes FP8-Q, BF16 draft KV, tiled attention and split-K metadata. Both installation and dispatch check capability. Use stock vLLM `TRITON_ATTN` for PCIe and qualify both global and sliding-window attention before tuning. | needs runtime check |
+| [fused_prefill_ops.py:66](../spark_ergo/vllm_plugin/fused_prefill_ops.py#L66), [fused_prefill_ops.py:90](../spark_ergo/vllm_plugin/fused_prefill_ops.py#L90), [fused_prefill_ops.py:150](../spark_ergo/vllm_plugin/fused_prefill_ops.py#L150), [ergo_exl3_model.py:1250](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1250) | ReLU² plus FP8 quantization and NoPE QK RMSNorm pick warps from shape or use four warps. Their gates check shape, dtype, CUDA and backend support. The NoPE wrapper still participates in eligible eager prefill. Confirm Triton and FP8 CUTLASS parity. | needs runtime check |
+| [expert_norm_triton.py:106](../spark_ergo/vllm_plugin/expert_norm_triton.py#L106), [kernels.py:273](../spark_ergo/vllm_plugin/kernels.py#L273), [kernels.py:318](../spark_ergo/vllm_plugin/kernels.py#L318) | Expert combine uses eight warps and a power-of-two hidden tile. Its PyTorch fallback is selected for first light. Test padded and masked routes and fused versus ordinary reduction before using the Triton combine in the full profile. | needs runtime check |
+| [sparknet_comm.py:27](../spark_ergo/vllm_plugin/sparknet_comm.py#L27), [sparknet_comm.py:158](../spark_ergo/vllm_plugin/sparknet_comm.py#L158), [__init__.py:56](../spark_ergo/vllm_plugin/__init__.py#L56) | Sparknet patches TP all-reduce and all-gather with size and capture-dependent Sparknet/PyNCCL choices. `SPARK_ERGO_SPARKNET=0` skips the patch. PCIe uses the stock vLLM group and transport selection, with RDMA disabled. The optional high-priority NCCL patch was tuned for overlap on the 48-SM GB10 and stays off. | safe |
+| [ergo_exl3_model.py:498](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L498), [ergo_exl3_model.py:768](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L768), [grouped_prefill.py:290](../spark_ergo/vllm_plugin/grouped_prefill.py#L290), [grouped_prefill.py:365](../spark_ergo/vllm_plugin/grouped_prefill.py#L365) | Ring-FP8-RS uses four TP ranks and three neighbor hops with PyTorch distributed NCCL P2P. The ring is logical and the implementation can run on a single host without Sparknet. Its serving dispatch is gated to 12.1, so PCIe starts on the ordinary path. | needs runtime check |
+| [ergo_exl3_model.py:427](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L427), [ergo_exl3_model.py:678](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L678) | The ordinary MoE paths pack route/shared partials and call vLLM TP ReduceScatter and AllGather or AllReduce. First light opts for AllReduce. The full profile tests the stock ReduceScatter/AllGather pair, including aligned decode batches. | needs runtime check |
+| [ergo_exl3_model.py:890](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L890), [ergo_exl3_model.py:1176](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1176) | wo/MoE overlap and cross-layer microbatch overlap assume the pipelined FP8 ring path and specific upstream vLLM block, attention and metadata APIs. Keep these paths off on PCIe. Porting the overlap to a different collective schedule would require new dependency and parity tests. | needs rewrite |
+| [scripts/shard_ergo_tp4.py:200](../scripts/shard_ergo_tp4.py#L200), [ergo_exl3_model.py:1383](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1383), [ergo_exl3_model.py:1464](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1464), [ergo_exl3_model.py:1631](../spark_ergo/vllm_plugin/ergo_exl3_model.py#L1631) | Spark mounts one rank directory at `/model` per node. PCIe mounts the parent, uses `rank-0` as shared model/config/tokenizer input, and resolves routed checkpoint data locally by the vLLM TP rank inside each worker. The direct path checks the shard marker and rejects fallback to the shared input iterator. | needs runtime check |
+| [__init__.py:8](../spark_ergo/vllm_plugin/__init__.py#L8), [ergo_exl3_quant.py:70](../spark_ergo/vllm_plugin/ergo_exl3_quant.py#L70), [ergo_exl3_quant.py:394](../spark_ergo/vllm_plugin/ergo_exl3_quant.py#L394) | Explicit KV allocation retains the post-profile allocator flush originally added for UMA. Selected dense projections are converted online to FP8 and depend on vLLM's quantization and scaled-matmul kernels. Check the transient CUDA peak during BF16-to-FP8 conversion and the CUTLASS path on amd64. | needs runtime check |
+| [config/cluster.json:104](../config/cluster.json#L104), [render.py:171](../spark_ergo/render.py#L171), [doctor.py:181](../spark_ergo/doctor.py#L181) | Spark settings describe per-node UMA, RoCE devices and socket interfaces, a fixed CPU set, and historical 64 KiB kernel/memory-saver requirements. The newer Spark profiles already specify 4 KiB and skip memory-saver. PCIe uses a separate host configuration, standard Linux, no fixed CPU pinning, one OMP thread per EXL3 worker, shared host IPC and a single 224 GiB cgroup RAM cap with swap disabled for that cgroup. The cluster doctor, cluster rollout and generic EP4 disk planner remain Spark tools. Use the local checks below on cerebro. | safe |
+
+The three CUDA grids derive from workload geometry. No grid is fixed at 48 SMs. The Spark-specific checks and attention tuning stay selected by their existing target or profile. The `dgpp` reference does pin `121a` in its CMake build and has separate 48-SM tuning. The `exlr8` reference reports SM121 measurements. Neither is a dependency of this image.
+
+### Collective behavior
+
+With the communicator patch disabled, attention output, row-parallel shared projections, embedding reductions, and vocab gathers use their normal vLLM paths. The plugin MoE's TP group calls are also handled by stock vLLM. Depending on the build and topology, vLLM can use its local custom all-reduce, PyNCCL, or stock distributed fallbacks. For diagnosis, test the serving command with `--disable-custom-all-reduce`; NCCL still chooses its available intra-host transport.
+
+The packed FP8 ring already sends via the TP group's NCCL device group. AllGather after the fused ring uses the normal vLLM wrapper. The first-light fallback is uncompressed TP MoE plus stock AllReduce. The full profile can use BF16 grouped projection and standard ReduceScatter plus AllGather. To enable the **FP8 ring** after qualification, extend the capability gates for both the regular and pipelined ring dispatch on 12.0, verify the compiled libraries, and run the four-local-rank NCCL ring parity tests. A topology-independent **compressed** collective would require gathering/transferring the encoded rows and reducing with per-block scales, or a new fused transport-aware implementation. Summing the packed bytes with NCCL would produce invalid results.
+
+Decode ReduceScatter/AllGather already has the non-Sparknet implementation through vLLM's TP wrappers. At the configured threshold of 16 rows it can run on TP-aligned captured batches. Eager prefill can pad tail rows and trim the gathered result. Check both stock communicator operations under graph capture with the actual amd64 base. If the communicator rejects capture, use `SPARK_ERGO_DECODE_RS_MIN_TOKENS=0` to skip graph-time RS/AG, or `SPARK_ERGO_TP_MOE_PREFILL_RS=0` to use AllReduce for the whole MoE path.
+
+### Load and memory accounting
+
+Every rank holds an intermediate-width slice of all 256 experts. The existing TP sharder writes a matching marker to each output directory and hardlinks the identical Mia dense files when source and target share a filesystem. Expect roughly 316 GiB of additional expert slices plus any dense copies. Cross-filesystem copies can require about 190 GiB more for dense files across the four ranks. If a shard is recopied from a changed checkpoint, use a fresh output directory so resumable output cannot mix checkpoint revisions.
+
+The raw target has about 315.75 GiB of expert tensors and 47.50 GiB of dense tensors. The planning estimate is 85.5 GiB/card after TP and selected online FP8 dense conversion (roughly 79 GiB routed plus 6.5 GiB dense). First light adds 4.5 GiB of runtime allowance and 0.5 GiB of KV for 90.50 GiB/card. Full adds 4 GiB of KV and a nominal 0.44 GiB/card for the drafter for 94.44 GiB/card, with 1.16 GiB on paper. Weight replication, allocation spikes, draft KV, and graph buffers can consume that margin. Measure actual memory on all four cards.
+
+The direct reader uses Linux `preadv`, a reusable 64 MiB staging slab (256 MiB across four workers), 32 MiB vocabulary reads within the streaming strategy, and a temporary buffer for a larger tensor. It synchronizes before reuse and advises the kernel to drop completed file ranges. `POSIX_FADV_DONTNEED` is advisory and page-granular. Dense hardlinks share file cache, and independent ranks can reread shared ranges after eviction. Total host peak includes page cache, worker heaps, transient tensors and pinned CUDA transfers. The 32 GiB host load figure is a planning allowance for working memory, and the peak including page cache remains unmeasured. Use cgroup `memory.peak`, `memory.stat`, and `memory.events` to distinguish file cache, anonymous memory and OOM. Host RAM and VRAM are separate; Linux cache reclaim cannot relieve a CUDA OOM.
+
+### Hybrid KV cache
+
+The Spark recipe disables hybrid allocation to prevent sliding-window eviction and uses a unified full-history KV pool. This was a serving recipe choice, independent of the number of hosts. When hybrid allocation is disabled, all 64 layers cost 32 KiB/token/card with FP8 KV. The repository documentation reports about 226k usable token slots from 8 GiB/card in the Spark stack, versus an ideal 262k before overhead.
+
+Hybrid allocation ideally retains global history for 16 layers at 8 KiB/token/card and 12 MiB of recent history per sequence/card for the 48 local 512-token windows. With eight sequences reserved the 4 GiB full profile has an analytical target capacity of 512,000 aggregate global tokens. Verify actual layer grouping, alignment, window eviction, prefix reuse, long-context parity and DSpark compatibility on the pinned base. First light keeps uniform KV and an 8192-token limit for a conservative starting point. The full profile enables hybrid allocation for the 500k target.
+
+### Unverified changes
+
+- amd64 base, CUDA 13 package layout, extension compiler flags and compatibility of the pinned EXL3 headers, patch and ABI.
+- All three `sm_120a` libraries, including BF16 shared-memory layout, FP8 occupancy, and decode tile widths and register pressure. The `UNVERIFIED(sm_120)` annotations identify these checks in code.
+- Four local rank directories and direct loading, stock PCIe TP collectives, fused Triton and load-time FP8 numerical behavior, graph capture, and host and VRAM peaks.
+- Hybrid KV capacity and eviction, DSpark and long-context quality, and PCIe performance.
+
+## Bring-up checklist for Hans
+
+1. **Build the image from the repository root.** This step can run while the GPUs serve their current workload.
+
+   ```bash
+   docker build --platform linux/amd64 --progress=plain -f docker/Dockerfile \
+     --build-arg BASE_IMAGE=docker.io/vllm/vllm-openai:amazon-fmr-ergo \
+     --build-arg CUDA_ARCH=sm_120a --build-arg TORCH_ARCH=12.0a \
+     --build-arg WITH_SPARKNET=0 -t spark-ergo-sm120:dev .
+   docker image inspect spark-ergo-sm120:dev --format '{{.Architecture}} {{json .Config.Entrypoint}}'
+   docker run --rm --entrypoint bash spark-ergo-sm120:dev -ec '
+     for lib in spark_ergo/csrc/lib{grouped_prefill,grouped_prefill_fp8,decode_moe_sm121}.so; do
+       cuobjdump --list-elf "$lib" | grep sm_120
+     done'
+   ```
+
+   Expect an amd64 image with the vLLM serving entry point, three matching CUDA images, and no Sparknet proxy build. Capture compiler logs for `Unsupported gpu architecture`, PTX instruction errors, absent `nvcc`, CUDA apt dependency failures or a wrong GPU target. For the EXL3 extension, check its build log for `compute_120a`/`sm_120a` and use `cuobjdump --list-elf` on the extension's loaded `.so` after the import in step 3.
+
+2. **Prepare the four TP shards.** Confirm the two local checkpoints, then run the CPU sharder sequentially. The draft uses its original directory.
+
+   ```bash
+   test -r /data/ergo/models/Ergo-dspark-EXL3-4bit/config.json
+   df -h /data/ergo
+   docker run --rm --entrypoint bash \
+     -v /data/ergo:/data/ergo:rw spark-ergo-sm120:dev -ec '
+       for rank in 0 1 2 3; do
+         python3 scripts/shard_ergo_tp4.py --tp-size 4 --rank "$rank" \
+           --src /data/ergo/models/Ergo-1.1T-EXL3-4x-DGX-Sparks \
+           --dst "/data/ergo/sharded/ergo-mia-exl3-2.50bpw-tp4/rank-$rank"
+       done'
+   ```
+
+   Expect four `[shard-tp4 rank=N] DONE` lines and four `spark_ergo_tp_shard.json` markers with matching ranks, size 4 and local width 1024. Watch for `no Ergo EXL3 expert shards`, `No space left on device` or interrupted writes leaving temporary files.
+
+3. **Run one-GPU parity tests before loading the checkpoint.** In the agreed GPU test window, free one GPU for this step and use its host index in place of 0 if necessary.
+
+   ```bash
+   docker run --rm --gpus device=0 --entrypoint bash \
+     -v "$PWD/tests:/port-tests:ro" -e PYTHONPATH=/port-tests spark-ergo-sm120:dev -ec '
+     python3 -c "import torch; from spark_ergo.vllm_plugin.kernels import get_exl3_ext; assert torch.cuda.get_device_capability() == (12, 0); print(get_exl3_ext().__file__)"
+     python3 -m unittest -v test_grouped_prefill test_grouped_prefill_fp8 \
+       test_decode_moe_sm121 test_fused_prefill_ops test_fp8_dense'
+   ```
+
+   Expect numerical parity and graph replay tests to pass. Four-rank tests skip in this command. Treat a skip caused by an unavailable extension or library as incomplete GPU qualification. Look for `no kernel image is available`, `invalid device function`, `too many resources requested`, illegal memory access or parity failures. To qualify the low-level logical FP8 ring later, run `SPARK_ERGO_RING_TEST=1 NCCL_IB_DISABLE=1 torchrun --standalone --nproc-per-node=4 -m unittest test_grouped_prefill_fp8 -k ring` in the image with the same test mount and PYTHONPATH and all four GPUs free.
+
+4. **Launch first light.** Confirm four compatible cards with `nvidia-smi` and inspect PCIe connectivity with `nvidia-smi topo -m`. Free all four GPUs and port 8000 during the agreed test window. Render and run the single launch command.
+
+   ```bash
+   ./bin/spark-ergo render --profile tp4-pcie-exl3-250
+   ./bin/spark-ergo render --profile tp4-pcie-exl3-250 | bash -e
+   docker logs -f spark-ergo-cerebro
+   ```
+
+   Expect ranks 0–3 to initialize, `fast-loaded` progress from all workers, a CUDA cache flush after profiling, and the API server to become ready. Verify `curl -fsS http://127.0.0.1:8000/v1/models` lists `amazon-ergo-tp4-pcie-exl3-250`. Capture per-card VRAM and cgroup peak during startup. Look for `Missing TP shard marker`, `TP4 shard mismatch`, `Missing Mia checkpoint parameters`, NCCL hangs or P2P warnings, CUDA OOM, cgroup `oom_kill`, and reported KV capacity below 8192.
+
+5. **Run the quality gate.**
+
+   ```bash
+   mkdir -p manifests/evals
+   ./bin/spark-ergo eval --base-url http://127.0.0.1:8000 \
+     --model amazon-ergo-tp4-pcie-exl3-250 \
+     --output manifests/evals/cerebro-first-light.json
+   ```
+
+   Expect exit 0 and `PASS` for the six-task gate with determinism. Save the manifest for later comparisons. If a matching Spark reference manifest exists, pass it with `--reference` on a separate run. Tool-call failures, mismatched greedy transcripts, repetition, or large KL changes warrant investigating before throughput testing.
+
+6. **Benchmark first light and qualify the full profile incrementally.**
+
+   ```bash
+   python3 scripts/bench_endpoint.py --base-url http://127.0.0.1:8000 \
+     --model amazon-ergo-tp4-pcie-exl3-250 --concurrencies 1,2 \
+     --prefills 512,2048,4096 --output manifests/evals/cerebro-first-light-bench.json
+   ./bin/spark-ergo budget --profile tp4-pcie-exl3-250-full
+   ./bin/spark-ergo render --profile tp4-pcie-exl3-250-full
+   ```
+
+   Expect completed requests and nonzero throughput and TTFT data. Use iterations of the full profile with a smaller context and `speculative_decoding: false` first. Compare hybrid versus uniform with sliding-window and prefix-reuse workloads, enable decode graphs, and validate BF16 grouped prefill and graph-time RS/AG. Then enable speculation, rerun the gate, and increase context to 500000. Stop/remove the previous test container between launches. Verify the logged KV capacity and complete a real long prompt before claiming 500k support. Repeat the benchmark with the full served model name and `--concurrencies 1,2,4,8`. Record TTFT, decode throughput, and draft acceptance. Watch for KV capacity rounding, attention metadata errors, graph capture failure, preemption, draft acceptance collapse, and VRAM OOM.

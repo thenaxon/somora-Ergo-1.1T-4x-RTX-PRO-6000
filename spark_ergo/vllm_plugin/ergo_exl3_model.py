@@ -627,7 +627,8 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
             os.environ.get("SPARK_ERGO_DECODE_MOE_SM121", "0") == "1"
             and 1 <= num_tokens <= 64
             and x.is_cuda
-            and torch.cuda.get_device_capability(x.device) == (12, 1)
+            # UNVERIFIED(sm_120): requires the matching architecture-specific image.
+            and torch.cuda.get_device_capability(x.device) in ((12, 0), (12, 1))
             and self.mcg != self.mul1
             and 2 <= self.k_up <= 4
             and 2 <= self.k_down <= 4
@@ -1384,6 +1385,15 @@ class ErgoExl3ForCausalLM(ErgoForCausalLM):
                 self.logits_processor.head_dtype = None
         self._routed_only = quant_cfg.routed_only
         self._model_dir = Path(vllm_config.model_config.model)
+        shard_root = os.environ.get("SPARK_ERGO_TP_SHARD_ROOT")
+        if shard_root:
+            if not self._use_tp_moe or self._use_ep4_moe:
+                raise RuntimeError("SPARK_ERGO_TP_SHARD_ROOT requires pre-sharded EXL3 TP MoE")
+            tp_rank = get_tensor_model_parallel_rank()
+            self._model_dir = Path(shard_root) / f"rank-{tp_rank}"
+            marker = self._model_dir / "spark_ergo_tp_shard.json"
+            if not marker.is_file():
+                raise RuntimeError(f"Missing TP shard marker: {marker}")
 
         # Configure each EP4 MoE layer for ErgoExl3MoEMethod (TP4 MoE layers implement
         # `process_weights_after_loading` directly on `ErgoExl3TPMoEFeedForward`).
@@ -1633,6 +1643,8 @@ class ErgoExl3ForCausalLM(ErgoForCausalLM):
                 )
             )
         )
+        if not use_direct and os.environ.get("SPARK_ERGO_TP_SHARD_ROOT"):
+            raise RuntimeError(f"Direct TP shard loader requires complete safetensors in {self._model_dir}")
         weight_stream = self._iter_direct_ergoq_weights() if use_direct else weights
 
         params = dict(self.named_parameters())

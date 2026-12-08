@@ -182,6 +182,7 @@ cudaError_t launch(const half* x, const int64_t* ids, Routes routes, int slots, 
     auto error = cudaGetLastError();
     if (error != cudaSuccess) return error;
     constexpr size_t smem = exl3_gemm_smem_bytes(segment_rows, 16, columns, stages, 2, 4, false, true);
+    // UNVERIFIED(sm_120): check EXL3 header SMEM layout and occupancy on the PCIe card.
     static_assert(smem <= 48 * 1024);
     grouped_projection<codebook, true><<<dim3(1, inter / columns, segments), threads, smem, stream>>>(
         rotated, up, routes, hidden, inter, down.suh, nullptr, act, type);

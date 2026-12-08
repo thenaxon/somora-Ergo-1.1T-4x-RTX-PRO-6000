@@ -60,8 +60,8 @@ class TestGroupedPrefill(unittest.TestCase):
         self.assertGreater(float(scaled[206, 0]), torch.finfo(torch.half).max)
 
     def test_cuda_mixed_bits_both_codebooks_and_exact_fp32_outlier_rescale(self):
-        if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 1):
-            self.skipTest("SM121 CUDA is required")
+        if not torch.cuda.is_available() or torch.cuda.get_device_capability() not in ((12, 0), (12, 1)):
+            self.skipTest("SM120 or SM121 CUDA is required")
         try:
             _load_grouped_prefill()
         except RuntimeError as err:

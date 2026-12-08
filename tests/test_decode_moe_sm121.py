@@ -75,8 +75,8 @@ def _routes(rows, experts, dtype, top_k=8):
 @unittest.skipIf(torch is None, "torch is required")
 class TestDecodeMoeSm121(unittest.TestCase):
     def setUp(self):
-        if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 1):
-            self.skipTest("SM121 CUDA is required")
+        if not torch.cuda.is_available() or torch.cuda.get_device_capability() not in ((12, 0), (12, 1)):
+            self.skipTest("SM120 or SM121 CUDA is required")
         # Fail on a broken or missing library when running on the target GPU.
         decode._load_decode_moe_sm121()
         torch.manual_seed(427)

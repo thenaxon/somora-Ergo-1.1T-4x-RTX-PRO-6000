@@ -16,8 +16,8 @@ def _require_sm121(test: unittest.TestCase):
         test.skipTest("torch not installed locally")
     if not torch.cuda.is_available():
         test.skipTest("CUDA is required for SM121 FP8 grouped prefill")
-    if torch.cuda.get_device_capability(0) != (12, 1):
-        test.skipTest("SM121 is required for grouped_prefill_fp8")
+    if torch.cuda.get_device_capability(0) not in ((12, 0), (12, 1)):
+        test.skipTest("SM120 or SM121 is required for grouped_prefill_fp8")
     return torch
 
 
@@ -287,8 +287,8 @@ class TestGroupedPrefillFp8(unittest.TestCase):
             self.skipTest("torch not installed locally")
         if not torch.cuda.is_available():
             self.skipTest("CUDA is required for SM121 FP8 grouped prefill")
-        if torch.cuda.get_device_capability(0) != (12, 1):
-            self.skipTest("SM121 is required for grouped_prefill_fp8")
+        if torch.cuda.get_device_capability(0) not in ((12, 0), (12, 1)):
+            self.skipTest("SM120 or SM121 is required for grouped_prefill_fp8")
 
         from spark_ergo.vllm_plugin import kernels
         from spark_ergo.vllm_plugin.grouped_prefill import grouped_prefill_fp8_compact
@@ -373,8 +373,8 @@ class TestGroupedPrefillFp8(unittest.TestCase):
             self.skipTest("torch not installed locally")
         if not torch.cuda.is_available():
             self.skipTest("CUDA is required for SM121 FP8 grouped prefill")
-        if torch.cuda.get_device_capability(0) != (12, 1):
-            self.skipTest("SM121 is required for grouped_prefill_fp8")
+        if torch.cuda.get_device_capability(0) not in ((12, 0), (12, 1)):
+            self.skipTest("SM120 or SM121 is required for grouped_prefill_fp8")
 
         from spark_ergo.vllm_plugin import kernels
         from spark_ergo.vllm_plugin.grouped_prefill import (

@@ -530,7 +530,8 @@ def exl3_ergo_tp_moe_partial(
         if (
             not capturing and num_tokens >= 128 and top_k > 0 and mcg != mul1
             and os.environ.get("SPARK_ERGO_TP_MOE_GROUPED_PREFILL") == "1"
-            and torch.cuda.get_device_capability(x.device) == (12, 1)
+            # UNVERIFIED(sm_120): qualify BF16 grouped projection against the extension.
+            and torch.cuda.get_device_capability(x.device) in ((12, 0), (12, 1))
             and x.dtype in (torch.half, torch.bfloat16, torch.float32)
         ):
             inter = up_trellis.shape[2] * TILE

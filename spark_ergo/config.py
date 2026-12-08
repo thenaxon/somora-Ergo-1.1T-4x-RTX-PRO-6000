@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 
+SINGLE_HOST_TRANSPORT = "single-host-pcie"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CLUSTER_CONFIG = REPO_ROOT / "config" / "cluster.json"
 DEFAULT_UPSTREAMS_LOCK = REPO_ROOT / "upstreams.lock.json"
@@ -64,6 +65,27 @@ def validate_cluster_config(cfg: dict[str, Any]) -> list[str]:
             errors.append(
                 f"Profile '{name}': expert_streaming disabled but resident_expert_fraction={frac}"
             )
+        if prof.get("transport") == SINGLE_HOST_TRANSPORT:
+            prefix = f"Profile '{name}': "
+            if tp != 4 or prof.get("engine") != "vllm-tilelang-exl3" or stream.get("enabled"):
+                errors.append(prefix + "single-host requires EXL3 TP4 with resident experts")
+            if prof.get("load_format") != "direct" or not prof.get("local_model_shards"):
+                errors.append(prefix + "single-host requires direct loading and a local TP shard root")
+            if prof.get("speculative_decoding", True) and not prof.get("local_drafter"):
+                errors.append(prefix + "single-host speculation requires a local drafter")
+            host = cfg.get("pcie_host", {})
+            for key in ("gpu_memory_gib_per_rank", "system_memory_gib", "container_memory_gib", "load_host_ram_gib"):
+                value = host.get(key)
+                if type(value) not in (int, float) or not value > 0:
+                    errors.append(prefix + f"pcie_host.{key} must be positive")
+            for key in ("resident_weights_gib_per_rank", "kv_pool_gib_per_rank", "runtime_overhead_gib_per_rank"):
+                value = prof.get(key)
+                if type(value) not in (int, float) or not value > 0:
+                    errors.append(prefix + f"{key} must be positive")
+            if isinstance(prof.get("kv_pool_gib_per_rank"), (int, float)) and (
+                prof.get("kv_cache_memory_bytes") != prof["kv_pool_gib_per_rank"] * 1024**3
+            ):
+                errors.append(prefix + "KV pool GiB must match kv_cache_memory_bytes")
         if "kv_transfer_config" in prof:
             from spark_ergo.render import kv_transfer_config_json
 

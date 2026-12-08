@@ -541,6 +541,8 @@ constexpr int projection_shared_bytes() {
     constexpr int max_bits = 4;
     constexpr int bytes = stages * stage_k * (mma_rows * sizeof(half) + tile_n * max_bits / 8);
     static_assert(bytes >= mma_rows * tile_n * sizeof(float));
+    // UNVERIFIED(sm_120): qualify both projection widths and register pressure.
+    static_assert(bytes <= 48 * 1024);
     return bytes;
 }
 

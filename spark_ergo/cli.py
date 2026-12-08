@@ -8,6 +8,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+from spark_ergo.config import SINGLE_HOST_TRANSPORT
 from spark_ergo.budget import compute_profile_budget
 from spark_ergo.cluster import build_bringup_plan, probe_cluster_status
 from spark_ergo.config import (
@@ -47,6 +48,14 @@ def cmd_validate(cfg_path: Path) -> int:
         status = "OK" if b.fits_container_limit else "OVER"
         if not b.fits_container_limit:
             all_ok = False
+        if b.gpu_capacity_gib_per_rank is not None:
+            print(
+                f"[{status}] {name:24s} VRAM={b.total_used_gib_per_rank:.2f}/"
+                f"{b.gpu_capacity_gib_per_rank:.1f} GiB/card  "
+                f"host RAM estimate/capacity={b.estimated_load_host_ram_gib:g}/"
+                f"{b.host_ram_gib:g} GiB (container cap {b.host_container_limit_gib:g} GiB)"
+            )
+            continue
         print(
             f"[{status}] {name:24s} used={b.total_used_gib_per_rank:6.2f}/{b.container_limit_gib:.0f} GiB/rank "
             f"(free={b.free_headroom_gib_per_rank:5.2f} GiB)  kv={b.kv_pool_gib_per_rank:4.1f} GiB "
@@ -71,6 +80,7 @@ def cmd_budget(cfg_path: Path, profile: str | None, as_json: bool) -> int:
     print(header)
     print("-" * len(header))
     for b in budgets:
+        roofline = "n/a" if b.raw_decode_roofline_tok_s is None else f"{b.raw_decode_roofline_tok_s:6.1f} t/s"
         print(
             f"{b.profile:24s} {b.phase:18s} "
             f"{b.resident_weights_gib_per_rank:6.1f}G "
@@ -80,8 +90,14 @@ def cmd_budget(cfg_path: Path, profile: str | None, as_json: bool) -> int:
             f"{b.free_headroom_gib_per_rank:5.1f}G "
             f"{b.full_1m_contexts_held:6.2f}x "
             f"{b.full_256k_contexts_held:5.1f}x "
-            f"{b.raw_decode_roofline_tok_s:6.1f} t/s"
+            f"{roofline}"
         )
+        if b.gpu_capacity_gib_per_rank is not None:
+            print(
+                f"  VRAM {b.total_used_gib_per_rank:.2f}/{b.gpu_capacity_gib_per_rank:.1f} GiB/card, "
+                f"estimated host load RAM {b.estimated_load_host_ram_gib:g} GiB, "
+                f"container RAM cap {b.host_container_limit_gib:g}/{b.host_ram_gib:g} GiB"
+            )
     return 0
 
 
@@ -116,9 +132,9 @@ def cmd_render(
     as_json: bool,
 ) -> int:
     cfg = load_cluster_config(cfg_path)
-    resolved_nodes = _resolve_nodes_path(nodes_path)
-    nodes_cfg = load_json(resolved_nodes)
     prof_name = profile or cfg["default_profile"]
+    single_host = cfg["profiles"][prof_name].get("transport") == SINGLE_HOST_TRANSPORT
+    nodes_cfg = {} if single_host else load_json(_resolve_nodes_path(nodes_path))
 
     plan = render_cluster_plan(cfg, nodes_cfg, prof_name, image=image)
     if as_json:
@@ -127,7 +143,10 @@ def cmd_render(
 
     for item in plan:
         role = "HEAD" if item["head"] else "WORKER"
-        print(f"# Rank {item['rank']} ({item['node']} @ {item['management_ip']}, {role})")
+        if single_host:
+            print(f"# {item['node']} (single-host TP4)")
+        else:
+            print(f"# Rank {item['rank']} ({item['node']} @ {item['management_ip']}, {role})")
         print(item["shell"])
         print()
     return 0

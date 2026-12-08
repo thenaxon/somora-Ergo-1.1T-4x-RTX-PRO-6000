@@ -6,9 +6,12 @@ import json
 import shlex
 from typing import Any
 
+from spark_ergo.config import SINGLE_HOST_TRANSPORT
+
 EXL3_308_PROFILE = "tp4-ring-exl3-308"
 EXL3_MIA_PROFILE = "tp4-ring-exl3-250"
 EXL3_RING_PROFILES = (EXL3_308_PROFILE, EXL3_MIA_PROFILE)
+
 KV_ROLES = ("kv_producer", "kv_consumer", "kv_both")
 
 
@@ -80,6 +83,8 @@ def build_vllm_serve_args(
                 "29500",
             ]
         )
+    if prof.get("transport") == SINGLE_HOST_TRANSPORT:
+        args.extend(["--distributed-executor-backend", "mp"])
     args.extend(
         [
             "--max-model-len",
@@ -116,23 +121,29 @@ def build_vllm_serve_args(
                 "--max-num-batched-tokens",
                 str(prof.get("max_num_batched_tokens", 1024)),
                 "--gpu-memory-utilization",
-                "0.85",
+                str(prof.get("gpu_memory_utilization", 0.85)),
                 "--no-enable-flashinfer-autotune",
                 "--attention-config",
                 json.dumps({"backend": "TRITON_ATTN"}, separators=(",", ":")),
-                "--speculative-config",
-                json.dumps(spec_cfg, separators=(",", ":")),
+            ]
+        )
+        if prof.get("speculative_decoding", True):
+            args.extend(["--speculative-config", json.dumps(spec_cfg, separators=(",", ":"))])
+        args.extend(
+            [
                 "--compilation-config",
                 json.dumps(
                     {
                         "mode": 0,
-                        "cudagraph_mode": "FULL_DECODE_ONLY",
+                        "cudagraph_mode": "NONE" if prof.get("enforce_eager") else "FULL_DECODE_ONLY",
                         "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8],
                     },
                     separators=(",", ":"),
                 ),
             ]
         )
+        if prof.get("enforce_eager"):
+            args.append("--enforce-eager")
     else:
         args.extend(
             [
@@ -209,23 +220,32 @@ def render_rank_command(
 ) -> dict[str, Any]:
     """Render deterministic docker run command and env for a single rank."""
     prof = cfg["profiles"][profile_name]
-    host = cfg["host"]
+    single_host = prof.get("transport") == SINGLE_HOST_TRANSPORT
+    host = cfg["pcie_host"] if single_host else cfg["host"]
     model = cfg["models"][prof["model"]]
     drafter = cfg["drafters"][prof["drafter"]]
 
-    nodes = nodes_cfg["nodes"]
-    matching = [n for n in nodes if int(n["rank"]) == rank]
-    if not matching:
-        raise ValueError(f"Rank {rank} not found in nodes config")
-    node = matching[0]
-    heads = [n for n in nodes if n.get("head")]
-    if not heads:
-        raise ValueError("No head node marked in nodes config")
-    head_ip = heads[0]["management_ip"]
+    if single_host:
+        if rank != 0:
+            raise ValueError("The single-host profile renders one container at rank 0")
+        node = {"name": host["name"], "management_ip": None, "head": True}
+        head_ip = None
+    else:
+        nodes = nodes_cfg["nodes"]
+        matching = [n for n in nodes if int(n["rank"]) == rank]
+        if not matching:
+            raise ValueError(f"Rank {rank} not found in nodes config")
+        node = matching[0]
+        heads = [n for n in nodes if n.get("head")]
+        if not heads:
+            raise ValueError("No head node marked in nodes config")
+        head_ip = heads[0]["management_ip"]
 
     engine = prof["engine"]
     if image:
         resolved_image = image
+    elif single_host:
+        resolved_image = "spark-ergo-sm120:dev"
     elif engine == "tensorfold-native":
         resolved_image = "spark-ergo-tensorfold:dev"
     elif engine == "vllm-tilelang-exl3":
@@ -247,13 +267,16 @@ def render_rank_command(
         if "TP_SOCKET_IFNAME" in env:
             env["TP_SOCKET_IFNAME"] = clean_if
     env.setdefault("VLLM_USE_RUST_FRONTEND", "1")
-    env["VLLM_HOST_IP"] = str(node["management_ip"])
     env["SPARK_ERGO_PROFILE"] = profile_name
-    env["SPARK_ERGO_RANK"] = str(rank)
-    env["SPARK_ERGO_WORLD_SIZE"] = str(prof["tp_size"])
-    env["MASTER_ADDR"] = head_ip
-    env["MASTER_PORT"] = "29500"
-    env["SPARKNET_TRANSPORT"] = prof["transport"]
+    if single_host:
+        env.update(SPARK_ERGO_SPARKNET="0", SPARK_ERGO_TP_SHARD_ROOT="/model")
+    else:
+        env["VLLM_HOST_IP"] = str(node["management_ip"])
+        env["SPARK_ERGO_RANK"] = str(rank)
+        env["SPARK_ERGO_WORLD_SIZE"] = str(prof["tp_size"])
+        env["MASTER_ADDR"] = head_ip
+        env["MASTER_PORT"] = "29500"
+        env["SPARKNET_TRANSPORT"] = prof["transport"]
     if prof["transport"] == "oneshot-ring4":
         subnets = node.get("roce_subnets")
         env.update(
@@ -303,6 +326,9 @@ def render_rank_command(
         env["SPARK_ERGO_EXPERT_LOADER"] = str(stream["loader"])
 
     docker_run_args = host["docker_run_args"]
+    if single_host:
+        limit = int(host["container_memory_gib"] * (1024 ** 3))
+        docker_run_args = [*docker_run_args, f"--memory={limit}", f"--memory-swap={limit}"]
     if not prof.get("pin_container_cpus", True):
         docker_run_args = [arg for arg in docker_run_args if not arg.startswith("--cpuset-cpus=")]
     docker_cmd: list[str] = [
@@ -310,7 +336,7 @@ def render_rank_command(
         "run",
         "-d",
         "--name",
-        f"spark-ergo-r{rank}",
+        "spark-ergo-cerebro" if single_host else f"spark-ergo-r{rank}",
         "--restart",
         "unless-stopped",
         *docker_run_args,
@@ -321,10 +347,13 @@ def render_rank_command(
     ]
     model_ref = model["repo"]
     drafter_ref = drafter["repo"]
-    if "local_model_shards" in prof:
+    if single_host:
+        docker_cmd.extend(["-v", f"{prof['local_model_shards']}:/model:ro"])
+        model_ref = "/model/rank-0"
+    elif "local_model_shards" in prof:
         docker_cmd.extend(["-v", f"{prof['local_model_shards']}/rank-{rank}:/model:ro"])
         model_ref = "/model"
-    if "local_drafter" in prof:
+    if "local_drafter" in prof and prof.get("speculative_decoding", True):
         docker_cmd.extend(["-v", f"{prof['local_drafter']}:/dspark:ro"])
         drafter_ref = "/dspark"
 
@@ -373,5 +402,5 @@ def render_cluster_plan(
     image: str | None = None,
 ) -> list[dict[str, Any]]:
     prof = cfg["profiles"][profile_name]
-    tp = int(prof["tp_size"])
+    tp = 1 if prof.get("transport") == SINGLE_HOST_TRANSPORT else int(prof["tp_size"])
     return [render_rank_command(cfg, nodes_cfg, profile_name, rank=r, image=image) for r in range(tp)]

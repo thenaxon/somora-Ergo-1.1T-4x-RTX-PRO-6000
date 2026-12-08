@@ -10,6 +10,9 @@ ARG EXLLAMAV3_REPO=https://github.com/vcruz305/exllamav3.git
 ARG EXLLAMAV3_REV=105936553aaa3d108fe144a3d4eea1e3286bb775
 ARG SPARKNET_REF=v0.6.0
 ARG MAX_JOBS=8
+ARG CUDA_ARCH=sm_121a
+ARG TORCH_ARCH=12.1a
+ARG WITH_SPARKNET=1
 
 FROM ${BASE_IMAGE} AS base
 
@@ -17,10 +20,13 @@ ARG EXLLAMAV3_REPO
 ARG EXLLAMAV3_REV
 ARG SPARKNET_REF
 ARG MAX_JOBS
+ARG CUDA_ARCH
+ARG TORCH_ARCH
+ARG WITH_SPARKNET
 
 USER root
 
-ENV TORCH_CUDA_ARCH_LIST=12.1a \
+ENV TORCH_CUDA_ARCH_LIST=${TORCH_ARCH} \
     MAX_JOBS=${MAX_JOBS} \
     CPATH=/usr/local/cuda/include:/usr/local/lib/python3.14/dist-packages/nvidia/cu13/include \
     VLLM_USE_RUST_FRONTEND=1 \
@@ -30,50 +36,58 @@ ENV TORCH_CUDA_ARCH_LIST=12.1a \
     MALLOC_MMAP_THRESHOLD_=1048576 \
     SPARKNET_ROCE_CACHE_DIR=/opt/sparknet/roce
 
-RUN apt-get update \
+RUN case "${WITH_SPARKNET}" in \
+      1) rdma_packages="ibverbs-utils infiniband-diags libibverbs-dev perftest rdma-core" ;; \
+      0) rdma_packages="" ;; \
+      *) exit 1 ;; \
+    esac \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential \
       ca-certificates \
       cmake \
       curl \
       git \
-      ibverbs-utils \
-      infiniband-diags \
       iproute2 \
       jq \
       libcusolver-dev-13-0 \
       libcusparse-dev-13-0 \
-      libibverbs-dev \
       liburing-dev \
       ninja-build \
-      perftest \
-      rdma-core \
+      $rdma_packages \
     && rm -rf /var/lib/apt/lists/*
 
-# 1. Build vcruz305/exllamav3 SM121 extension (exl3_moe_mixedk + mul1 K=2..6 kernels).
+# UNVERIFIED(sm_120): the pinned extension must honor TORCH_CUDA_ARCH_LIST on amd64.
+# 1. Build vcruz305/exllamav3 extension (exl3_moe_mixedk + mul1 K=2..6 kernels).
 RUN git clone "${EXLLAMAV3_REPO}" /opt/exllamav3 \
     && git -C /opt/exllamav3 checkout "${EXLLAMAV3_REV}" \
     && pip install --no-cache-dir --no-deps --no-build-isolation -e /opt/exllamav3
 
 # 2. Install sparknet v0.6.0 and pre-compile its libibverbs C proxy for switchless ring4 collectives.
-RUN git clone --depth 1 --branch "${SPARKNET_REF}" \
+RUN if [ "${WITH_SPARKNET}" = 1 ]; then git clone --depth 1 --branch "${SPARKNET_REF}" \
       https://github.com/christopherowen/dgx-spark-networking.git /opt/sparknet \
     && pip install --no-cache-dir --no-deps -e /opt/sparknet \
-    && python3 -c 'from sparknet.oneshot._proxy import load; print("sparknet proxy ABI:", load().roce_abi_version())'
+    && python3 -c 'from sparknet.oneshot._proxy import load; print("sparknet proxy ABI:", load().roce_abi_version())'; fi
 
-# 3. Compile custom SM121 EXL3 prefill (FP8-MMA + BF16) and decode CUDA libraries against EXL3 headers.
+# UNVERIFIED(sm_120): assemble and test all three libraries on Blackwell PCIe.
+# 3. Compile custom EXL3 prefill (FP8-MMA + BF16) and decode CUDA libraries against EXL3 headers.
 COPY spark_ergo/csrc/ /opt/spark-ergo/spark_ergo/csrc/
 RUN set -eu; \
     src=/opt/spark-ergo/spark_ergo/csrc; \
+    case "${CUDA_ARCH}:${TORCH_ARCH}" in \
+        sm_121a:12.1a) fp8_target_flag="" ;; \
+        sm_120a:12.0a) fp8_target_flag="-DSPARK_ERGO_TARGET_SM120" ;; \
+        *) echo "CUDA_ARCH and TORCH_ARCH must select the same supported target" >&2; exit 1 ;; \
+    esac; \
     headers=$(mktemp -d); \
     cp -a /opt/exllamav3/exllamav3/exllamav3_ext/. "$headers"; \
     git -C "$headers" apply "$src/exl3-tile-output.patch"; \
     torch_include=$(python3 -c 'from pathlib import Path; import torch; print(Path(torch.__file__).parent / "include")'); \
-    nvcc -O3 -std=c++17 -arch=sm_121a --expt-relaxed-constexpr -Xcompiler=-fPIC -shared \
+    nvcc -O3 -std=c++17 -arch="${CUDA_ARCH}" --expt-relaxed-constexpr -Xcompiler=-fPIC -shared \
         -I"$headers" -I"$torch_include" "$src/grouped_prefill.cu" -o "$src/libgrouped_prefill.so"; \
-    nvcc -O3 -std=c++17 -arch=sm_121a --expt-relaxed-constexpr -Xcompiler=-fPIC -shared \
-        -I"$headers" -I"$torch_include" "$src/grouped_prefill_fp8.cu" -o "$src/libgrouped_prefill_fp8.so"; \
-    nvcc -O3 -std=c++17 -arch=sm_121a --expt-relaxed-constexpr -Xcompiler=-fPIC -shared \
+    nvcc -O3 -std=c++17 -arch="${CUDA_ARCH}" --expt-relaxed-constexpr -Xcompiler=-fPIC -shared \
+        $fp8_target_flag -I"$headers" -I"$torch_include" "$src/grouped_prefill_fp8.cu" -o "$src/libgrouped_prefill_fp8.so"; \
+    nvcc -O3 -std=c++17 -arch="${CUDA_ARCH}" --expt-relaxed-constexpr -Xcompiler=-fPIC -shared \
         -I"$headers" -I"$torch_include" "$src/decode_moe_sm121.cu" -o "$src/libdecode_moe_sm121.so"; \
     rm -rf "$headers"
 

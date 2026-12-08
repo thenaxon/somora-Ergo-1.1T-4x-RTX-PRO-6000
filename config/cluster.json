@@ -135,7 +135,82 @@
       "DO_NOT_TRACK": "1"
     }
   },
+  "pcie_host": {
+    "name": "cerebro",
+    "gpu_memory_gib_per_rank": 95.6,
+    "system_memory_gib": 246.0,
+    "container_memory_gib": 224,
+    "load_host_ram_gib": 32.0,
+    "docker_run_args": ["--network=host", "--ipc=host", "--gpus=all"],
+    "environment": {
+      "NCCL_IB_DISABLE": "1",
+      "HF_HUB_OFFLINE": "1",
+      "SPARK_ERGO_FP8_RING_RS": "0",
+      "SPARK_ERGO_FP8_PREFILL": "0",
+      "SPARK_ERGO_PREFILL_WO_OVERLAP": "0",
+      "SPARK_ERGO_SM121_TRITON_ATTN": "0"
+    }
+  },
   "profiles": {
+    "tp4-pcie-exl3-250": {
+      "phase": "first-light",
+      "engine": "vllm-tilelang-exl3",
+      "transport": "single-host-pcie",
+      "tp_size": 4,
+      "model": "ergo-exl3-2.5bpw",
+      "drafter": "ergo-dspark-exl3-4bit",
+      "local_model_shards": "/data/ergo/sharded/ergo-mia-exl3-2.50bpw-tp4",
+      "local_drafter": "/data/ergo/models/Ergo-dspark-EXL3-4bit",
+      "fp8_dense": true,
+      "resident_weights_gib_per_rank": 85.5,
+      "runtime_overhead_gib_per_rank": 4.5,
+      "kv_cache_dtype": "fp8",
+      "load_format": "direct",
+      "gpu_memory_utilization": 0.98,
+      "speculative_decoding": false,
+      "enforce_eager": true,
+      "disable_hybrid_kv_cache_manager": true,
+      "enable_prefix_caching": false,
+      "kv_pool_gib_per_rank": 0.5,
+      "kv_cache_memory_bytes": 536870912,
+      "max_model_len": 8192,
+      "max_num_seqs": 2,
+      "max_num_batched_tokens": 512,
+      "environment": {
+        "SPARK_ERGO_TP_MOE_PREFILL_RS": "0",
+        "SPARK_ERGO_TRITON_EXPERT_NORM": "0"
+      }
+    },
+    "tp4-pcie-exl3-250-full": {
+      "phase": "full-context",
+      "engine": "vllm-tilelang-exl3",
+      "transport": "single-host-pcie",
+      "tp_size": 4,
+      "model": "ergo-exl3-2.5bpw",
+      "drafter": "ergo-dspark-exl3-4bit",
+      "local_model_shards": "/data/ergo/sharded/ergo-mia-exl3-2.50bpw-tp4",
+      "local_drafter": "/data/ergo/models/Ergo-dspark-EXL3-4bit",
+      "fp8_dense": true,
+      "resident_weights_gib_per_rank": 85.5,
+      "runtime_overhead_gib_per_rank": 4.5,
+      "kv_cache_dtype": "fp8",
+      "load_format": "direct",
+      "gpu_memory_utilization": 0.98,
+      "speculative_decoding": true,
+      "disable_hybrid_kv_cache_manager": false,
+      "enable_prefix_caching": true,
+      "kv_pool_gib_per_rank": 4.0,
+      "kv_cache_memory_bytes": 4294967296,
+      "max_model_len": 500000,
+      "max_num_seqs": 8,
+      "max_num_batched_tokens": 1024,
+      "num_speculative_tokens": 7,
+      "environment": {
+        "SPARK_ERGO_TP_MOE_GROUPED_PREFILL": "1",
+        "SPARK_ERGO_DECODE_MOE_SM121": "1",
+        "SPARK_ERGO_DECODE_RS_MIN_TOKENS": "16"
+      }
+    },
     "tp4-ring-mxfp4-stream": {
       "phase": "mxfp4-stream",
       "engine": "vllm-tilelang",

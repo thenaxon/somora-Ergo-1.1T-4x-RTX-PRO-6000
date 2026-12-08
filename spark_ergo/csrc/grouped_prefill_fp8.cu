@@ -886,8 +886,11 @@ cudaError_t launch_fp8(
     constexpr size_t max_smem = PIPE_SMEM + SEGMENT_ROWS * (MAX_INTER / 128 + 1) * sizeof(float);
     static_assert(EPI_ROWS * EPI_LD * sizeof(float) <= PIPE_SMEM, "epilogue tile must fit in the pipeline SMEM");
     static_assert(max_smem <= 48 * 1024, "no opt-in dynamic SMEM attribute is set");
-    // GB10 (sm_121): 100 KiB shared per SM, 1 KiB reserved per CTA. Registers already cap the kernel at 2 CTAs/SM.
-    static_assert(2 * (max_smem + 1024) <= 100 * 1024, "SMEM must not drop below 2 CTAs/SM");
+    // UNVERIFIED(sm_120): verify registers and actual residency independently of GB10.
+    // GB10 tuning assumes 100 KiB shared per SM and 1 KiB reserved per CTA.
+#if !defined(SPARK_ERGO_TARGET_SM120)
+    static_assert(2 * (max_smem + 1024) <= 100 * 1024, "GB10 SMEM must allow 2 CTAs/SM");
+#endif
     const size_t up_smem = PIPE_SMEM + SEGMENT_ROWS * 2 * sizeof(float);
     const size_t down_smem = PIPE_SMEM + SEGMENT_ROWS * (inter / 128 + 1) * sizeof(float);
 

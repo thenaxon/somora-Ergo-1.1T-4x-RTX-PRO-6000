@@ -47,6 +47,31 @@ class TestSparkErgoRecipe(unittest.TestCase):
             )
             self.assertGreaterEqual(budget.free_headroom_gib_per_rank, 1.0)
 
+    def test_pcie_budget_keeps_vram_and_host_ram_separate(self) -> None:
+        first = compute_profile_budget(self.cfg, "tp4-pcie-exl3-250")
+        full = compute_profile_budget(self.cfg, "tp4-pcie-exl3-250-full")
+        self.assertEqual(first.gpu_capacity_gib_per_rank, 95.6)
+        self.assertEqual(first.host_ram_gib, 246)
+        self.assertEqual(first.host_container_limit_gib, 224)
+        self.assertEqual(first.drafter_gib_per_rank, 0)
+        self.assertGreater(full.drafter_gib_per_rank, 0)
+        self.assertEqual(first.kv_bytes_per_tok_per_rank, 32768)
+        self.assertEqual(full.kv_bytes_per_tok_per_rank, 8192)
+        self.assertGreaterEqual(full.full_1m_contexts_held * 1048576, 500000)
+        self.cfg["pcie_host"]["gpu_memory_gib_per_rank"] = 80
+        self.assertFalse(compute_profile_budget(self.cfg, first.profile).fits_container_limit)
+        self.cfg["pcie_host"]["gpu_memory_gib_per_rank"] = 95.6
+        self.cfg["pcie_host"]["container_memory_gib"] = 16
+        self.assertFalse(compute_profile_budget(self.cfg, first.profile).fits_container_limit)
+
+    def test_pcie_validation_requires_local_shards_and_consistent_kv(self) -> None:
+        prof = self.cfg["profiles"]["tp4-pcie-exl3-250"]
+        del prof["local_model_shards"]
+        prof["kv_cache_memory_bytes"] = 1
+        errors = validate_cluster_config(self.cfg)
+        self.assertTrue(any("local TP shard root" in error for error in errors))
+        self.assertTrue(any("must match kv_cache_memory_bytes" in error for error in errors))
+
     def test_ergo_param_breakdown_matches_hf_safetensors(self) -> None:
         params = compute_ergo_param_breakdown(self.cfg["architecture"])
         reported = self.cfg["architecture"]["reported_total_params"]

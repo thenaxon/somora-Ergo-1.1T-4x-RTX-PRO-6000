@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from spark_ergo.config import SINGLE_HOST_TRANSPORT
+
 GIB = 1024 ** 3
 
 
@@ -15,7 +17,7 @@ class ProfileBudget:
     engine: str
     tp_size: int
     model_id: str
-    drafter_id: str
+    drafter_id: str | None
     checkpoint_gib: float
     resident_expert_fraction: float
     resident_weights_gib_per_rank: float
@@ -30,9 +32,13 @@ class ProfileBudget:
     full_256k_contexts_held: float
     full_1m_contexts_held: float
     active_read_gb_per_step: float
-    aggregate_bandwidth_gb_s: float
-    raw_decode_roofline_tok_s: float
+    aggregate_bandwidth_gb_s: float | None
+    raw_decode_roofline_tok_s: float | None
     fits_container_limit: bool
+    gpu_capacity_gib_per_rank: float | None = None
+    host_ram_gib: float | None = None
+    host_container_limit_gib: float | None = None
+    estimated_load_host_ram_gib: float | None = None
 
 
 def kv_dtype_bytes(dtype: str) -> int:
@@ -99,8 +105,9 @@ def compute_ergo_param_breakdown(arch: dict[str, Any]) -> dict[str, int]:
 
 def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBudget:
     arch = cfg["architecture"]
-    host = cfg["host"]
     prof = cfg["profiles"][profile_name]
+    single_host = prof.get("transport") == SINGLE_HOST_TRANSPORT
+    host = cfg["pcie_host"] if single_host else cfg["host"]
     model = cfg["models"][prof["model"]]
     drafter = cfg["drafters"][prof["drafter"]]
 
@@ -114,22 +121,35 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
 
     # Non-expert weights + resident fraction of routed experts are sharded across TP ranks.
     resident_total_gib = non_expert_gib + (routed_gib * frac)
-    resident_per_rank = resident_total_gib / tp
+    resident_per_rank = (float(prof["resident_weights_gib_per_rank"]) if single_host
+                         else resident_total_gib / tp)
 
     drafter_gib = float(drafter["checkpoint_gib"])
     drafter_per_rank = drafter_gib if drafter.get("replicated_across_tp") else drafter_gib / tp
 
+    if not prof.get("speculative_decoding", True):
+        drafter_per_rank = 0.0
+
     kv_pool = float(prof["kv_pool_gib_per_rank"])
     overhead = float(prof["runtime_overhead_gib_per_rank"])
-    container_limit = float(prof.get("container_memory_gib", host["container_memory_gib"]))
+    container_limit = float(host["container_memory_gib"] if single_host
+                            else prof.get("container_memory_gib", host["container_memory_gib"]))
+    gpu_capacity = float(host["gpu_memory_gib_per_rank"]) if single_host else None
 
     total_used = resident_per_rank + drafter_per_rank + kv_pool + overhead
-    headroom = container_limit - total_used
+    headroom = (gpu_capacity if single_host else container_limit) - total_used
 
     kv_b_per_tok_rank, local_mib_per_seq_rank = compute_ergo_kv_metrics(
         arch, tp_size=tp, kv_dtype=prof["kv_cache_dtype"]
     )
     kv_pool_bytes = kv_pool * GIB
+    if single_host:
+        if prof.get("disable_hybrid_kv_cache_manager"):
+            global_layers = arch["num_hidden_layers"] // arch["global_attention_every_n_layers"]
+            kv_b_per_tok_rank = kv_b_per_tok_rank * arch["num_hidden_layers"] // global_layers
+            local_mib_per_seq_rank = 0.0
+        else:
+            kv_pool_bytes = max(0, kv_pool_bytes - local_mib_per_seq_rank * 1024**2 * prof["max_num_seqs"])
     full_256k = kv_pool_bytes / (262_144 * kv_b_per_tok_rank)
     full_1m = kv_pool_bytes / (1_048_576 * kv_b_per_tok_rank)
 
@@ -142,9 +162,9 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
     active_non_expert_gb = (non_expert_gib * 1.073741824) * active_non_expert_ratio
     active_read_gb = active_routed_gb + active_non_expert_gb
 
-    agg_bw = float(host["node_bandwidth_gb_s"]) * tp
+    agg_bw = None if single_host else float(host["node_bandwidth_gb_s"]) * tp
     # Effective LPDDR5X utilization ~0.80 for decode GEMV + RoCE all-reduce overhead.
-    raw_roofline = (agg_bw * 0.80) / active_read_gb
+    raw_roofline = None if agg_bw is None else (agg_bw * 0.80) / active_read_gb
 
     return ProfileBudget(
         profile=profile_name,
@@ -152,7 +172,7 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
         engine=prof["engine"],
         tp_size=tp,
         model_id=model["repo"],
-        drafter_id=drafter["repo"],
+        drafter_id=drafter["repo"] if prof.get("speculative_decoding", True) else None,
         checkpoint_gib=checkpoint_gib,
         resident_expert_fraction=frac,
         resident_weights_gib_per_rank=resident_per_rank,
@@ -169,5 +189,11 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
         active_read_gb_per_step=active_read_gb,
         aggregate_bandwidth_gb_s=agg_bw,
         raw_decode_roofline_tok_s=raw_roofline,
-        fits_container_limit=(headroom >= 0.0),
+        fits_container_limit=(headroom >= 0.0 and (
+            not single_host or host["load_host_ram_gib"] <= container_limit <= host["system_memory_gib"]
+        )),
+        gpu_capacity_gib_per_rank=gpu_capacity,
+        host_ram_gib=float(host["system_memory_gib"]) if single_host else None,
+        host_container_limit_gib=container_limit if single_host else None,
+        estimated_load_host_ram_gib=float(host["load_host_ram_gib"]) if single_host else None,
     )
