@@ -37,6 +37,7 @@ def build_vllm_serve_args(
     rank: int = 0,
     head_ip: str | None = None,
     bind_host: str = "0.0.0.0",
+    route_stats: bool = False,
 ) -> list[str]:
     """Build exact vllm serve CLI args for Amazon-FMR/Ergo (+ optional Ergo-dspark)."""
     prof = cfg["profiles"][profile_name]
@@ -117,6 +118,7 @@ def build_vllm_serve_args(
     if "kv_transfer_config" in prof:
         args.extend(["--kv-transfer-config", kv_transfer_config_json(prof["kv_transfer_config"])])
     if is_exl3:
+        enforce_eager = prof.get("enforce_eager") or prof.get("route_stats") or route_stats
         args.extend(
             [
                 "--max-num-batched-tokens",
@@ -136,7 +138,7 @@ def build_vllm_serve_args(
                 json.dumps(
                     {
                         "mode": 0,
-                        "cudagraph_mode": "NONE" if prof.get("enforce_eager") else "FULL_DECODE_ONLY",
+                        "cudagraph_mode": "NONE" if enforce_eager else "FULL_DECODE_ONLY",
                         "decode_cudagraph_capture_request_sizes": prof.get(
                             "decode_cudagraph_capture_request_sizes", [1, 2, 4, 8]
                         ),
@@ -145,7 +147,7 @@ def build_vllm_serve_args(
                 ),
             ]
         )
-        if prof.get("enforce_eager"):
+        if enforce_eager:
             args.append("--enforce-eager")
     else:
         args.extend(
@@ -264,6 +266,15 @@ def render_rank_command(
 
     env: dict[str, str] = dict(host["environment"])
     env.update(prof.get("environment", {}))
+    if prof.get("route_stats"):
+        env["SPARK_ERGO_ROUTE_STATS"] = "1"
+    route_stats = env.get("SPARK_ERGO_ROUTE_STATS") == "1"
+    if route_stats:
+        if engine != "vllm-tilelang-exl3":
+            raise ValueError("Route statistics require an EXL3 vLLM profile")
+        from spark_ergo.vllm_plugin.route_stats import DEFAULT_PATH
+
+        env.setdefault("SPARK_ERGO_ROUTE_STATS_PATH", prof.get("route_stats_path", DEFAULT_PATH))
     mgmt_if = node.get("management_ifname") or nodes_cfg.get("management_ifname")
     if mgmt_if and any(
         k in env for k in ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
@@ -386,6 +397,7 @@ def render_rank_command(
             rank=rank,
             head_ip=head_ip,
             bind_host=bind_host,
+            route_stats=route_stats,
         )
         full_cmd = docker_cmd + inner_cmd
     return {

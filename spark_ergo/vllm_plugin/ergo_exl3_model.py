@@ -265,6 +265,11 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
             prefix=f"{prefix}.shared_down_proj",
         )
         self.shared_expert_output_norm = ErgoNormScale(hidden_size)
+        if os.environ.get("SPARK_ERGO_ROUTE_STATS") == "1":
+            from spark_ergo.vllm_plugin.route_stats import instrument_route
+
+            self._route = instrument_route(vllm_config.model_config, tp_rank, prefix, num_experts, self._route)
+
 
     def physical_to_local_slot(self) -> list[int]:
         return list(range(self.n_physical_experts))
@@ -338,10 +343,7 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
             ev4 = torch.cuda.Event(enable_timing=True)
             ev0.record()
         shared_partial = self._shared_expert(x)
-        router_logits = torch.mm(x, self.gate_kernel.t(), out_dtype=torch.float32)
-        topk_weights, topk_ids = ergo_route(
-            router_logits, self.router_bias, self.top_k, self.routed_scaling_factor
-        )
+        topk_weights, topk_ids = self._route(x)
         in_range = (topk_ids >= self.expert_start) & (topk_ids < self.expert_end)
         local_ids = torch.where(
             in_range, topk_ids - self.expert_start, torch.full_like(topk_ids, -1)
@@ -534,10 +536,7 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
                 ev0.record()
 
             shared_partial = self._shared_expert(x)
-            router_logits = torch.mm(x, self.gate_kernel.t(), out_dtype=torch.float32)
-            topk_weights, topk_ids = ergo_route(
-                router_logits, self.router_bias, self.top_k, self.routed_scaling_factor
-            )
+            topk_weights, topk_ids = self._route(x)
             if prof:
                 ev1.record()
 
@@ -622,10 +621,7 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
             return combined, None
 
         shared_partial = self._shared_expert(x)
-        router_logits = torch.mm(x, self.gate_kernel.t(), out_dtype=torch.float32)
-        topk_weights, topk_ids = ergo_route(
-            router_logits, self.router_bias, self.top_k, self.routed_scaling_factor
-        )
+        topk_weights, topk_ids = self._route(x)
         use_decode_sm121 = (
             os.environ.get("SPARK_ERGO_DECODE_MOE_SM121", "0") == "1"
             and 1 <= num_tokens <= 64

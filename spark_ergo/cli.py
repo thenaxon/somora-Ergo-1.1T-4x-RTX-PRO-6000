@@ -142,10 +142,14 @@ def cmd_render(
     restart_policy: str = "unless-stopped",
     hf_cache_host_dir: str = "$HOME/.cache/huggingface",
     cache_host_dir: str = "$HOME/spark-ergo-cache",
+    route_stats: bool = False,
 ) -> int:
     cfg = load_cluster_config(cfg_path)
     prof_name = profile or cfg["default_profile"]
-    single_host = cfg["profiles"][prof_name].get("transport") == SINGLE_HOST_TRANSPORT
+    prof = cfg["profiles"][prof_name]
+    if route_stats:
+        prof["route_stats"] = True
+    single_host = prof.get("transport") == SINGLE_HOST_TRANSPORT
     nodes_cfg = {} if single_host else load_json(_resolve_nodes_path(nodes_path))
 
     plan = render_cluster_plan(
@@ -300,6 +304,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--restart-policy", default="unless-stopped", help="Docker restart policy")
     p_ren.add_argument("--hf-cache-dir", default="$HOME/.cache/huggingface", help="Host Hugging Face cache directory")
     p_ren.add_argument("--cache-dir", default="$HOME/spark-ergo-cache", help="Host runtime cache directory")
+    p_ren.add_argument("--route-stats", action="store_true", help="Enable expert counters and force eager EXL3 execution")
     p_ren.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_eval = sub.add_parser("eval", help="Run quality, tool-calling, determinism, and KL gate against an endpoint")
@@ -343,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
             args.cluster_config, args.nodes, args.profile, args.image, args.json,
             bind_host=args.bind_host, restart_policy=args.restart_policy,
             hf_cache_host_dir=args.hf_cache_dir, cache_host_dir=args.cache_dir,
+            route_stats=args.route_stats,
         )
     if args.command == "eval":
         return cmd_eval(

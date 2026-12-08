@@ -195,3 +195,10 @@ The former failed capacity validation and the latter OOMed before readiness.
    ```
 
    Expect completed requests and nonzero throughput and TTFT data. Use iterations of the full profile with a smaller context and `speculative_decoding: false` first. Compare hybrid versus uniform with sliding-window and prefix-reuse workloads, enable decode graphs, and validate BF16 grouped prefill and graph-time RS/AG. Then enable speculation, rerun the gate, and increase context to 500000. Stop/remove the previous test container between launches. Verify the logged KV capacity and complete a real long prompt before claiming 500k support. Repeat the benchmark with the full served model name and `--concurrencies 1,2,4,8`. Record TTFT, decode throughput, and draft acceptance. Watch for KV capacity rounding, attention metadata errors, graph capture failure, preemption, draft acceptance collapse, and VRAM OOM.
+
+### Route diagnostics
+
+`UNVERIFIED(sm_120)` · `UNVERIFIED(sm_121)`
+The opt-in [route counter recipe](route-stats.md) forces eager execution.
+Qualify one-rank counters, dump/reset boundaries and routing parity on
+the target image before using its estimates for residency planning.

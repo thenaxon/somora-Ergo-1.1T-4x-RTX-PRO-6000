@@ -57,6 +57,14 @@ def validate_cluster_config(cfg: dict[str, Any]) -> list[str]:
             errors.append(f"Profile '{name}': unknown model '{prof.get('model')}'")
         if prof.get("drafter") not in drafters:
             errors.append(f"Profile '{name}': unknown drafter '{prof.get('drafter')}'")
+        if "route_stats" in prof and type(prof["route_stats"]) is not bool:
+            errors.append(f"Profile '{name}': route_stats must be a boolean")
+        if prof.get("route_stats") and prof.get("engine") != "vllm-tilelang-exl3":
+            errors.append(f"Profile '{name}': route_stats requires an EXL3 vLLM profile")
+        if "route_stats_path" in prof and (
+            not isinstance(prof["route_stats_path"], str) or not prof["route_stats_path"].strip()
+        ):
+            errors.append(f"Profile '{name}': route_stats_path must be a nonempty string")
         stream = prof.get("expert_streaming", {})
         frac = stream.get("resident_expert_fraction", 1.0)
         if not (0.0 < frac <= 1.0):
