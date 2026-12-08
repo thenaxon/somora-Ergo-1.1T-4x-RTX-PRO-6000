@@ -45,8 +45,8 @@ target weights and a nominal 0.44 GiB of TP-sharded draft weights. This split is
 until allocation tracing separates weights from replicated buffers. The measured 256k profile
 used 96,020 MiB/card after startup and 96,548 MiB under load. After subtracting weights and
 its 2.8 GiB KV pool, those measurements imply 1.81 GiB idle and 2.33 GiB loaded runtime overhead.
-The 500k budget projects 95.74 GiB/card at the old loaded overhead with a 4.25 GiB pool.
-That exceeds the reported card capacity by about 0.14 GiB and requires measured workspace
+The 500k budget projects 95.64 GiB/card at the old loaded overhead with a 4.15625 GiB pool.
+That exceeds the configured card capacity by about 0.04 GiB and requires measured workspace
 savings. The failed 4.5 GiB attempt reached 94.90 of 94.97 GiB in the CUDA allocator view.
 Compare like-for-like CUDA and driver measurements since their totals differ.
 
@@ -77,19 +77,44 @@ The five BF16 draft layers add 160 MiB if each retains a 32,768-token window wit
 configured TP4 geometry. The resulting 3.983 GiB/card is a live-payload floor. The engine
 also needs pages for scheduling, alignment, speculation and sliding-window boundary blocks.
 
-The stock image reported a minimum of 2.59 GiB at 262,144 and 4.41 GiB at 500,000, with
-11 padding layers and group block sizes 128, 128, 128, 128, 64. The padding warning is
-consistent with 16-wide groups for the target and five draft layers padded to 16. The
-compact layout can remove eight of those padding layers for an estimated 0.25 GiB/card
-saving and a 4.16 GiB engine minimum at 500k. A zero-padding common group width would
-split the five drafter layers across groups. The proposer requires them to stay together
-for shared attention metadata. Verify the actual specs and minimum from the image,
-including the draft window and block geometry. [vLLM proposer requirement](https://docs.vllm.ai/en/v0.22.1/api/vllm/v1/spec_decode/llm_base_proposer/)
+The stock image reported 2.59 GiB at 262,144 and 4.41 GiB at 500,000, with 11 padding
+layers and group block sizes 128, 128, 128, 128, 64. In image
+`0.1.dev26190+g7fd7b0f93.d20261201`, the shared pool uses its widest group's
+bytes per block for **every** group. The admission check sums the group block
+budgets and reserves one additional null block. Treating the five draft layers
+as a one-group window, the compact layout has two full groups, six local groups
+and one draft group. This leaves three unused page slots in each draft group's
+physical block. Removing all padding via single-layer groups would split the
+draft block table.
+
+The working estimate uses equal 64 KiB physical pages, two in-flight batches
+(inferred from the stock minima), and seven draft tokens. With 512 batched
+tokens the full, local and draft managers are estimated to need 3907, 13 and
+530 blocks per group respectively. The compact minimum is
+`(2 × 3907 + 6 × 13 + 530 + 1) × 512 KiB = 4211.5 MiB` (4.113 GiB/card).
+Stock grouping at the same batch size is estimated at 4477 MiB (4.372 GiB).
+At 1024 batched tokens the same calculation reproduces the logged stock
+minima to two decimals before the null block. The target reserves 4256 MiB,
+leaving an estimated 44.5 MiB above the compact admission floor. Validate the
+effective in-flight budget and geometry from the running image.
+
+The planner tries native packed groups before its uniform-page fallback.
+Packed grouping requires a resolved block-outermost layout **and** mixed
+physical page sizes at that point. The observed padding warning identifies the
+uniform-page path for this recipe. `VLLM_KV_CACHE_LAYOUT=BLHNC` is a native layout
+override, but activating it would require qualifying both target and drafter
+attention backends and confirming the pre-normalization page sizes. The
+`--draft-kv-pool` alternative uses a native private pool, which reserves
+draft tails across all eight active sequences. At the observed geometry,
+those tails alone are about 1.25 GiB at five 64 KiB pages per draft block,
+before prefix and in-flight allowances. Neither override is enabled by
+the target profile.
 
 | Control | 500k experiment and expected change |
 | --- | --- |
-| `SPARK_ERGO_COMPACT_KV_GROUPS` | On in the target. For equal physical page sizes with 16 global, 48 local and five draft layers, select eight-layer groups. Two global groups and six local groups fill their slots, and one draft group uses five of eight. This adds four block tables relative to stock and saves an estimated 0.25 GiB in KV minimum. Turn it off with `0` to compare stock grouping. [vLLM grouping implementation](https://docs.vllm.ai/en/v0.24.0/api/vllm/v1/core/kv_cache_utils/) |
-| `SPARK_ERGO_PROMPT_LOGPROB_CHUNK_ROWS` | 64 in the target. Keep the upstream scoring path and join results along the token dimension. A single gathered BF16 vocab tensor falls from 512 MiB at 1024 rows to 32 MiB at 64 rows. FP32 uses twice those sizes. Multiple transient tensors can coexist. This path can also run for requested prompt logprobs at runtime. Collectives per scored token increase. Use 0 for stock chunking. All-vocab requested outputs can still demand substantial result memory. [vLLM prompt-logprob implementation](https://docs.vllm.ai/en/stable/api/vllm/v1/worker/gpu/sample/prompt_logprob/) |
+| `SPARK_ERGO_COMPACT_KV_GROUPS` | On in the target. For the image's uniform-page fallback, use the native layer buckets and `KVCacheGroup.from_layers` to fit eight layers per physical block. This retains one five-layer draft group and saves an estimated 265.5 MiB/card at the same batch size. Use `0` for stock grouping. |
+| `SPARK_ERGO_PROMPT_LOGPROB_CHUNK_ROWS` | 64 in the target. The image's scorer accepts token IDs, hidden states, a logits callback, the requested logprob count and an optional mode. It returns token IDs, scores and ranks as three tensors. Its 1024-row module constant bounds the vocabulary gather in both top-k and selected-token scoring. The separate `TOPK_MAX_ELEMENTS` cap only slices ranking work after the gather. The image source exposes no external chunk setting, so the plugin lowers the existing row constant and leaves scoring/allocation unchanged. At 512 scheduled rows a full BF16 vocab buffer falls from up to 256 MiB to 32 MiB. Use `0` for stock. Full-vocabulary result buffers can still be large. |
+| `SPARK_ERGO_MEMORY_TUNING_STRICT` | Defaults off. Unsupported hooks warn and keep the stock path. Set to `1` during qualification to catch absent hooks at startup. Stock capacity checks remain in force and may reject 500k with the compact-size pool. |
 | `max_num_batched_tokens` | 512 in the target, down from 1024. Token-linear scratch can halve, including 256 MiB per full-vocab BF16 buffer when using stock prompt scoring. The logits savings overlap the preceding control. Measure the remaining workspace by stage and check TTFT. |
 | `max_num_seqs`, `decode_cudagraph_capture_request_sizes`, `enforce_eager` | Keep eight sequences and capture sizes 1, 2, 4, 8 initially. Try 1, 2, 4 captures or eager as diagnosis. Savings depend on the graph pool and there is no measured estimate yet. Reducing the sequence cap loses eight-way concurrency and reduces target window payload by roughly 12 MiB per removed active sequence plus draft and scheduler space. |
 | `drafter_kv_cache_dtype` | Keep BF16 for the first A/B. FP8 saves up to ~80 MiB of unpadded draft payload per active long window before page/group normalization. Confirm backend support, logprobs and acceptance before adopting it. |

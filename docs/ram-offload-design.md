@@ -20,7 +20,7 @@ numerical parity for a different quantization.
 Treat these as planning inputs. Account first for KV, prefix reuse, the draft
 model, communication and graph buffers, activation and loader peaks, two copy
 slabs and safety headroom. Reserve non-routed weights before sizing the routed
-resident set. With a 4.25 GiB pool instead of 2.8 GiB, add about 5.8 GiB across
+resident set. With a 4.15625 GiB pool instead of 2.8 GiB, add about 5.4 GiB across
 four ranks for 500k, before any change in workspace and safety allowance.
 Measure the actual rank layout and free usable VRAM. A single rank that falls
 short prevents startup.

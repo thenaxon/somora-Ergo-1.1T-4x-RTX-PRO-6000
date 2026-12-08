@@ -62,7 +62,7 @@ class TestDoctorAndRender(unittest.TestCase):
         (item,) = render_cluster_plan(self.cfg, {}, "tp4-pcie-exl3-250-full")
         argv = item["argv"]
         self.assertEqual(argv[argv.index("--max-model-len") + 1], "500000")
-        self.assertEqual(argv[argv.index("--kv-cache-memory-bytes") + 1], "4563402752")
+        self.assertEqual(argv[argv.index("--kv-cache-memory-bytes") + 1], "4462739456")
         spec = json.loads(argv[argv.index("--speculative-config") + 1])
         self.assertEqual(spec["model"], "/dspark")
         self.assertIn("/models/Ergo-dspark-EXL3-4bit:/dspark:ro", argv)

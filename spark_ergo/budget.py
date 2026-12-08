@@ -107,6 +107,45 @@ def compute_ergo_param_breakdown(arch: dict[str, Any]) -> dict[str, int]:
     }
 
 
+
+def _ergo_image_kv_minimum(arch, draft, prof, global_bytes_per_token):
+    """Estimate the shared-pool admission floor for the image's FP8/BF16 layout."""
+    from spark_ergo.vllm_plugin.memory_tuning import COMPACT_GROUP_WIDTH
+
+    # Observed normalized block geometry. The two dtypes give the same physical
+    # page bytes: 128 FP8 target slots or 64 BF16 draft slots.
+    target_block, draft_block = 128, 64
+    global_layers = arch["num_hidden_layers"] // arch["global_attention_every_n_layers"]
+    local_layers = arch["num_hidden_layers"] - global_layers
+    group_width = global_layers
+    if prof.get("environment", {}).get("SPARK_ERGO_COMPACT_KV_GROUPS") == "1":
+        group_width = COMPACT_GROUP_WIDTH
+    group_bytes = group_width * target_block * (global_bytes_per_token // global_layers)
+    context = prof["max_model_len"]
+
+    # The async configuration is budgeted for two in-flight scheduler batches.
+    # Sliding windows also retain the partial block at the old end of the window.
+    steps = prof["hybrid_kv_max_concurrent_batches"]
+    in_flight = steps * prof["max_num_batched_tokens"]
+    lookahead = prof["num_speculative_tokens"]
+    local_window = arch["local_attention_window"]
+    draft_window = draft["sliding_window"]
+    full_blocks = ceil(context / target_block)
+    local_blocks = ceil(min(context, local_window - 1 + in_flight) / target_block) + 1
+    draft_window_blocks = ceil(min(context, draft_window - 1 + in_flight + lookahead) / draft_block) + 1
+    draft_tail_blocks = ceil((draft_window + (steps + 1) * lookahead) / draft_block) + 1
+    draft_blocks = min(draft_window_blocks, (steps + 1) * draft_tail_blocks)
+
+    # Every group consumes IDs from one pool strided by its largest group.
+    # get_kv_cache_configs reserves one null block before checking admission.
+    total_blocks = (
+        ceil(global_layers / group_width) * full_blocks
+        + ceil(local_layers / group_width) * local_blocks
+        + draft_blocks + 1
+    )
+    return group_bytes * total_blocks / GIB
+
+
 def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBudget:
     arch = cfg["architecture"]
     prof = cfg["profiles"][profile_name]
@@ -163,31 +202,20 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
         context = prof["max_model_len"]
         if prof.get("disable_hybrid_kv_cache_manager"):
             minimum_kv = context * kv_b_per_tok_rank / GIB
-        elif reference := prof.get("hybrid_kv_reference_gib"):
-            # Calibrated to the serving image with BF16 DSpark and 1024 batch tokens.
-            # Interpolate within the observations for diagnostics, never extrapolate.
-            small, large = sorted(int(length) for length in reference)
-            if small <= context <= large and prof.get("speculative_decoding", True):
-                low, high = reference[str(small)], reference[str(large)]
-                minimum_kv = low + (high - low) * (context - small) / (large - small)
-                draft = cfg["dspark_architecture"]
-                draft_bytes_per_token = (
-                    2 * (draft["num_key_value_heads"] // tp) * draft["head_dim"]
-                    * kv_dtype_bytes(prof.get("drafter_kv_cache_dtype", "bfloat16"))
-                )
-                draft_layers = draft["num_hidden_layers"]
-                draft_window = draft["sliding_window"]
-                unpadded_floor = (
-                    ceil(context / 128) * 128 * kv_b_per_tok_rank
-                    + local_mib_per_seq_rank * 1024**2
-                    + draft_layers * draft_window * draft_bytes_per_token
-                ) / GIB
-                if prof.get("environment", {}).get("SPARK_ERGO_COMPACT_KV_GROUPS") == "1":
-                    # The stock log shows five drafter layers padded to 16.
-                    global_layers = arch["num_hidden_layers"] // arch["global_attention_every_n_layers"]
-                    # Compact layout still reserves three slots to keep the drafter together.
-                    padding = (global_layers - 8) * draft_window * draft_bytes_per_token
-                    minimum_kv = max(unpadded_floor, minimum_kv - padding / GIB)
+        elif (
+            "hybrid_kv_max_concurrent_batches" in prof
+            and prof.get("speculative_decoding", True)
+            and prof["kv_cache_dtype"] == "fp8"
+            and prof.get("drafter_kv_cache_dtype", "bfloat16") in ("bf16", "bfloat16")
+        ):
+            draft = cfg["dspark_architecture"]
+            draft_bytes_per_token = 2 * (draft["num_key_value_heads"] // tp) * draft["head_dim"] * 2
+            unpadded_floor = (
+                ceil(context / 128) * 128 * kv_b_per_tok_rank
+                + local_mib_per_seq_rank * 1024**2
+                + draft["num_hidden_layers"] * draft["sliding_window"] * draft_bytes_per_token
+            ) / GIB
+            minimum_kv = _ergo_image_kv_minimum(arch, draft, prof, kv_b_per_tok_rank)
 
     # Bandwidth roofline for single-stream decode (before speculative decoding):
     # Exact 2-matrix ErgoForCausalLM active parameters (~33.8B routed + ~20.9B non-expert ~= 54.8B).

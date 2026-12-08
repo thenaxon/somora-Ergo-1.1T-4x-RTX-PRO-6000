@@ -32,3 +32,19 @@ Use the [PCIe qualification checklist](pcie-port.md) for GPU follow-up.
 Record the command, profile, image digest, hardware, commit and date with
 each result. Repeat the 256k baseline to establish noise before attributing
 TTFT and throughput changes to a control.
+
+## Image planner compatibility follow-up
+
+On 2026-12-09, the reported GPU launch at checkout `10ab488` failed in plugin
+registration with image vLLM `0.1.dev26190+g7fd7b0f93.d20261201`. The plugin
+looked for uniform-page grouping in `kv_cache_utils`, while this image
+uses `kv_cache_planning`. No 500k serving measurements were produced.
+
+Local verification on x86_64 AMD EPYC 7232P used
+`python3 -m unittest discover -s tests -v` against `10ab488` with the
+compatibility changes applied. It ran 195 tests with 132 passes and
+63 skips. A separate CPU check exercised the copied planner's
+`_bucket_layers` and `KVCacheGroup.from_layers` with synthetic layer
+configs and confirmed eight 8-layer groups and one 5-layer draft group.
+The [500k planner estimate](pcie-port.md#hybrid-kv-cache) and the scoring
+chunk limit remain GPU-unverified.

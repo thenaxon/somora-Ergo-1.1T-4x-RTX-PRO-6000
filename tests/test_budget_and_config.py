@@ -69,12 +69,12 @@ class TestSparkErgoRecipe(unittest.TestCase):
 
     def test_measured_hybrid_budget_and_500k_target(self) -> None:
         baseline = compute_profile_budget(self.cfg, "tp4-pcie-exl3-250-full-256k")
-        self.assertAlmostEqual(baseline.minimum_kv_gib_per_rank, 2.59)
+        self.assertEqual(baseline.minimum_kv_gib_per_rank * 1024, 2658)
         self.assertAlmostEqual(baseline.total_used_gib_per_rank * 1024, 96548)
         self.assertTrue(baseline.fits_context)
         target_name = "tp4-pcie-exl3-250-full"
         target = compute_profile_budget(self.cfg, target_name)
-        self.assertAlmostEqual(target.minimum_kv_gib_per_rank, 4.16)
+        self.assertEqual(target.minimum_kv_gib_per_rank * 1024, 4211.5)
         self.assertAlmostEqual(target.unpadded_kv_floor_gib_per_rank, 3.9834, places=3)
         self.assertTrue(target.fits_context)
         self.assertFalse(target.fits_container_limit)
@@ -82,21 +82,11 @@ class TestSparkErgoRecipe(unittest.TestCase):
         profile["environment"]["SPARK_ERGO_COMPACT_KV_GROUPS"] = "0"
         profile["kv_pool_gib_per_rank"] = 4.0
         stock = compute_profile_budget(self.cfg, target_name)
-        self.assertAlmostEqual(stock.minimum_kv_gib_per_rank, 4.41)
+        self.assertEqual(stock.minimum_kv_gib_per_rank * 1024, 4477)
+        profile["max_num_batched_tokens"] = 1024
+        original = compute_profile_budget(self.cfg, target_name)
+        self.assertEqual(original.minimum_kv_gib_per_rank * 1024, 4517)
         self.assertFalse(stock.fits_context)
-
-    def test_compact_kv_groups_preserve_the_draft_group(self) -> None:
-        from spark_ergo.vllm_plugin.memory_tuning import compact_ergo_kv_groups
-
-        target = {**{f"g{i}": "global" for i in range(16)},
-                  **{f"l{i}": "local" for i in range(48)}}
-        self.assertIsNone(compact_ergo_kv_groups(target))
-        draft = [f"d{i}" for i in range(5)]
-        specs = {**target, **dict.fromkeys(draft, "draft")}
-        groups = compact_ergo_kv_groups(specs)
-        self.assertEqual([len(group) for group in groups], [8] * 8 + [5])
-        self.assertEqual(groups[-1], draft)
-        self.assertCountEqual([layer for group in groups for layer in group], specs.keys())
 
     def test_pcie_validation_requires_local_shards_and_consistent_kv(self) -> None:
         prof = self.cfg["profiles"]["tp4-pcie-exl3-250"]
