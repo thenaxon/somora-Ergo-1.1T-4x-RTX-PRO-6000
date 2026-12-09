@@ -177,10 +177,33 @@ def cmd_render(
     rope_cache_cap: bool | None = None,
     max_num_batched_tokens: int | None = None,
     moe_chunk_tokens: int | None = None,
+    port: int | None = None,
+    served_model_name: str | None = None,
+    max_model_len: int | None = None,
+    model_root: Path | None = None,
 ) -> int:
     cfg = load_cluster_config(cfg_path)
     prof_name = profile or cfg["default_profile"]
     prof = cfg["profiles"][prof_name]
+    single_host = prof.get("transport") == SINGLE_HOST_TRANSPORT
+    if any(value is not None for value in (port, served_model_name, max_model_len, model_root)):
+        if not single_host or prof["engine"] != "vllm-tilelang-exl3":
+            raise ValueError("Port, model name, context and model root overrides require a single-host EXL3 profile")
+    if port is not None:
+        if not 1 <= port <= 65535:
+            raise ValueError("--port must be between 1 and 65535")
+        prof["port"] = port
+    if served_model_name is not None:
+        if not served_model_name.strip():
+            raise ValueError("--served-model-name must be nonempty")
+        prof["served_model_name"] = served_model_name
+    if max_model_len is not None:
+        if not 1 <= max_model_len <= prof["max_model_len"]:
+            raise ValueError(f"--max-model-len must be between 1 and {prof['max_model_len']}")
+        prof["max_model_len"] = max_model_len
+    if model_root is not None:
+        for field in ("local_model_shards", "local_drafter"):
+            prof[field] = str(model_root / Path(prof[field]).name)
     for field, value, flag in (
         ("max_num_batched_tokens", max_num_batched_tokens, "--max-num-batched-tokens"),
         ("tp_moe_chunk_tokens", moe_chunk_tokens, "--moe-chunk-tokens"),
@@ -221,7 +244,6 @@ def cmd_render(
         prof["speculative_decoding"] = spec_tokens > 0
         if spec_tokens > 0:
             prof["num_speculative_tokens"] = spec_tokens
-    single_host = prof.get("transport") == SINGLE_HOST_TRANSPORT
     nodes_cfg = {} if single_host else load_json(_resolve_nodes_path(nodes_path))
 
     plan = render_cluster_plan(
@@ -387,6 +409,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Cap Ergo and DSpark rotary storage to context plus lookahead")
     p_ren.add_argument("--max-num-batched-tokens", type=int, help="Override the EXL3 scheduler token budget")
     p_ren.add_argument("--moe-chunk-tokens", type=int, help="Override the EXL3 MoE chunk size")
+    p_ren.add_argument("--port", type=int, help="Override the single-host vLLM API port")
+    p_ren.add_argument("--served-model-name", help="Override the single-host model alias")
+    p_ren.add_argument("--max-model-len", type=int, help="Lower the single-host context limit")
+    p_ren.add_argument("--model-root", type=Path, help="Parent of the local TP4 and draft directories")
     p_ren.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_eval = sub.add_parser("eval", help="Run quality, tool-calling, determinism, and KL gate against an endpoint")
@@ -438,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
                 trim_startup_scratch=args.trim_startup_scratch, startup_memory_report=args.startup_memory_report,
                 rope_cache_cap=args.rope_cache_cap, max_num_batched_tokens=args.max_num_batched_tokens,
                 moe_chunk_tokens=args.moe_chunk_tokens,
+                port=args.port, served_model_name=args.served_model_name,
+                max_model_len=args.max_model_len, model_root=args.model_root,
             )
         except ValueError as exc:
             parser.error(str(exc))

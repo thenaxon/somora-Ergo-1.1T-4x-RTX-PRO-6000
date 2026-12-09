@@ -25,7 +25,7 @@
     "ergo_exl3_308": {
       "kind": "huggingface",
       "repository": "HawkBearPig/Ergo-EXL3-3.08bpw",
-      "revision": "dc4d327fa188",
+      "revision": "dc4d327fa188f56324d341ff0f180f5f093dde1e",
       "size_gib": 405.19,
       "role": "Community 3.08 bpw EXL3 checkpoint for immediate 100%-resident 4x Spark bring-up"
     },
@@ -39,7 +39,7 @@
     "ergo_dspark_exl3_4bit": {
       "kind": "huggingface",
       "repository": "HawkBearPig/Ergo-dspark-EXL3-4bit",
-      "revision": "cd22e0722976",
+      "revision": "cd22e0722976169c3c385b444aa6397f536988d1",
       "size_gib": 1.77,
       "role": "Quantized 4-bit EXL3 DSpark draft model"
     },

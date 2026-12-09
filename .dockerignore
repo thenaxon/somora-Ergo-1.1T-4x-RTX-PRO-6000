@@ -10,3 +10,6 @@ __pycache__/
 config/nodes.json
 *.png
 *.json.gz
+
+.env
+bench/

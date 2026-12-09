@@ -8,3 +8,5 @@ config/site.json
 state/
 *.log
 .DS_Store
+
+.env

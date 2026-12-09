@@ -63,7 +63,7 @@ def build_vllm_serve_args(
         [
             model_path,
             "--served-model-name",
-            f"amazon-ergo-{profile_name}",
+            prof.get("served_model_name", f"amazon-ergo-{profile_name}"),
             "--tensor-parallel-size",
             str(prof["tp_size"]),
         ]
@@ -156,7 +156,7 @@ def build_vllm_serve_args(
             ]
         )
     if rank == 0:
-        args.extend(["--host", bind_host, "--port", "8000"])
+        args.extend(["--host", bind_host, "--port", str(prof.get("port", 8000))])
     else:
         args.append("--headless")
     stream = prof.get("expert_streaming", {})
