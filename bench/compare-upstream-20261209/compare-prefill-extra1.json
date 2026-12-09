@@ -1,0 +1,59 @@
+{
+  "model": "amazon-ergo",
+  "profile": null,
+  "hardware": null,
+  "benchmark_commit": "ab4f06cf6f4831e72139d779cdac13a575c91d78",
+  "started_utc": "2026-12-09T11:40:31.307630+00:00",
+  "command": "/usr/bin/python3 scripts/bench_endpoint.py --base-url http://127.0.0.1:8013 --model amazon-ergo --decode-tokens 128 --concurrencies 1 --prefills 48000,96000 --output /data/ergo/release-test/compare-prefill-extra1.json",
+  "decode": [
+    {
+      "concurrency": 1,
+      "max_tokens": 128,
+      "ignore_eos": false,
+      "wall_s": 0.897,
+      "total_completion_tokens": 128,
+      "requests_without_completion_usage": 0,
+      "total_text_chunks": 26,
+      "aggregate_tok_s": 142.64,
+      "mean_per_req_decode_tok_s": 153.83,
+      "mean_ttft_s": 0.0716,
+      "spec_metrics_delta": {
+        "vllm:spec_decode_num_drafts_total": 25.0,
+        "vllm:spec_decode_num_draft_tokens_total": 175.0,
+        "vllm:spec_decode_num_accepted_tokens_total": 104.0,
+        "vllm:spec_decode_num_accepted_tokens_per_pos_total": 104.0,
+        "vllm:spec_decode_num_verified_tokens_total": 175.0,
+        "vllm:spec_decode_num_verified_tokens_per_pos_total": 175.0
+      },
+      "requests": [
+        {
+          "prompt_tokens": 43,
+          "completion_tokens": 128,
+          "completion_count_source": "server_usage",
+          "text_chunks": 26,
+          "finish_reason": "length",
+          "ttft_s": 0.07160324399592355,
+          "total_s": 0.8972608470066916,
+          "e2e_tok_s": 142.66,
+          "decode_tok_s": 153.83
+        }
+      ]
+    }
+  ],
+  "prefill": [
+    {
+      "target_tokens": 48000,
+      "actual_prompt_tokens": 38062,
+      "prompt_count_source": "server_usage",
+      "ttft_s": 21.297281923005357,
+      "prefill_tok_s": 1787.2
+    },
+    {
+      "target_tokens": 96000,
+      "actual_prompt_tokens": 76074,
+      "prompt_count_source": "server_usage",
+      "ttft_s": 44.59968768301769,
+      "prefill_tok_s": 1705.7
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 # somora-Ergo-1.1T-4x-RTX-PRO-6000
 
-![Amazon Ergo 1.1T on four RTX PRO 6000 Blackwell GPUs](.github/image.webp)
+![Amazon Ergo 1.1T on 4× RTX PRO 6000 — 500k context, one box](.github/image.webp)
 
-**Release v1.0 (2026-12-xx)**
+**Release v1.0 (2026-12-09)**
 
 This recipe serves Amazon Ergo 1.1T on four RTX PRO 6000 Blackwell cards in one x86-64 Linux host. It pairs Mia's 2.50 bpw EXL3 target weights with HawkBearPig's 4-bit DSpark draft and serves them through vLLM's OpenAI-compatible API. The release profile configures 500,000 total tokens per request and eight sequence slots, with successful single-request retrieval measured at a 481,556-token prompt.
 
@@ -51,6 +51,12 @@ DRY_RUN=1 ./start.sh  # Print the commands and rendered Docker launch
 Use the same `MODEL_ROOT` for start, restart and stop. Restart applies changed serving settings and replaces the container owned by the launcher. Choose a new `IMAGE` tag to build with changed build settings.
 
 ## Performance
+
+We used the same weights and upstream `scripts/bench_endpoint.py` with 128 decode tokens, concurrency 1/2/4/8, and unique-prefix cold prefill, with three runs per setting. Concurrent decode reached 2.5–3.3× and cold prefill reached 1.4–1.7× the published 4× DGX Spark values. At concurrency 2, one request started about 0.5 s late, so aggregate throughput was barely above concurrency 1. The chart reports the measured result. [Upstream README](https://github.com/mjjjjaazing/spark-ergo#verified-4-dgx-spark-performance-tp4-ring-exl3-250), [raw comparison data](bench/compare-upstream-20261209/)
+
+![Concurrent decode and cold prefill on four RTX PRO 6000 cards and four DGX Sparks](docs/benchmarks-vs-4x-spark.png)
+
+### Detailed measurements
 
 ![Measured single-stream decode, concurrency, long-prompt TTFT and loaded VRAM](docs/benchmarks-4x-rtx-pro-6000.png)
 
@@ -111,7 +117,7 @@ The direct sweep measured each point once. The image was rebuilt from `897ff6b`.
 | 8 | 512 | 95,168 |
 | 8 | 1024 | 95,420 |
 
-Regenerate both images with `python3 scripts/plot_release_benchmarks.py` in a Python environment with Matplotlib and Pillow.
+Regenerate the detailed chart with `python3 scripts/plot_release_benchmarks.py` in a Python environment with Matplotlib.
 
 ## Context and KV cache
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the release title card and benchmark figure from bench/*.json."""
+"""Regenerate the detailed release benchmark figure from bench/*.json."""
 
 import argparse
 import json
@@ -128,16 +128,6 @@ def draw_benchmarks(proxy, direct, sweep, output):
     plt.close(fig)
 
 
-def draw_hero(output):
-    fig = plt.figure(figsize=(11, 3.2), facecolor=BG)
-    fig.add_artist(plt.Rectangle((0.055, 0.18), 0.004, 0.66, transform=fig.transFigure, color=MINT))
-    fig.text(0.083, 0.72, "somora  /  EXL3 INFERENCE RECIPE", color=MINT, fontsize=13, weight="bold")
-    fig.text(0.083, 0.45, "Amazon Ergo 1.1T", fontsize=42, weight="bold")
-    fig.text(0.083, 0.24, "4× RTX PRO 6000 Blackwell  ·  Single-host PCIe", fontsize=19, color=MUTED)
-    fig.savefig(output, dpi=150, facecolor=BG, pil_kwargs={"lossless": True})
-    plt.close(fig)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bench-dir", type=Path, default=ROOT / "bench")
@@ -145,7 +135,6 @@ def main():
     args = parser.parse_args()
     proxy, direct, sweep = load_runs(args.bench_dir)
     (args.output_root / "docs").mkdir(parents=True, exist_ok=True)
-    (args.output_root / ".github").mkdir(parents=True, exist_ok=True)
     plt.rcParams.update({
         "font.family": "DejaVu Sans",
         "font.size": 10,
@@ -155,7 +144,6 @@ def main():
         "ytick.color": MUTED,
     })
     draw_benchmarks(proxy, direct, sweep, args.output_root / "docs/benchmarks-4x-rtx-pro-6000.png")
-    draw_hero(args.output_root / ".github/image.webp")
 
 
 if __name__ == "__main__":
