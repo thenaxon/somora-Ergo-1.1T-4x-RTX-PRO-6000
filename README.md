@@ -21,12 +21,24 @@ Sign in with `hf auth login` and accept the Amazon Ergo weight license on Huggin
 MODEL_ROOT="$HOME/models" ./start.sh
 ```
 
-To persist overrides, copy `.env.example` to `.env` and edit it before starting. The launcher downloads the pinned packs and the missing SentencePiece file, builds the serving image, prepares four shards inside that image, and starts the measured PCIe profile. It waits for readiness and runs the six-task quality gate. Later starts reuse completed setup under the same model root and image tag.
+To persist overrides, copy `.env.example` to `.env` and edit it before starting. The launcher downloads the pinned packs and the missing SentencePiece file, builds the serving image, prepares four shards inside that image, and starts the measured PCIe profile. It waits for readiness and runs the six-task quality gate.
+
+First start including build and sharding took about 75 minutes on our test host with the packs already staged. Later starts reuse the weights, image, and shards under the same model root and image tag. [Live launcher test](docs/pcie-port.md#release-launcher-qualification)
+
+Thinking is on by default. Give Ergo 4,096 output tokens so the reasoning has room to finish before the visible answer.
 
 ```bash
 curl -fsS http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"amazon-ergo","messages":[{"role":"user","content":"Explain PCIe peer-to-peer in three sentences."}],"max_tokens":512}'
+  -d '{"model":"amazon-ergo","messages":[{"role":"user","content":"Explain PCIe peer-to-peer in three sentences."}],"max_tokens":4096}'
+```
+
+For a short answer with thinking off, set `chat_template_kwargs.enable_thinking` to `false`.
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"amazon-ergo","messages":[{"role":"user","content":"Explain PCIe peer-to-peer in three sentences."}],"max_tokens":512,"chat_template_kwargs":{"enable_thinking":false}}'
 ```
 
 ```bash

@@ -458,7 +458,13 @@ request at a time, with 481,556 tokens as the longest tested prompt.
 
 ### Release launcher qualification
 
-`UNVERIFIED(sm_120a)` The release launcher has a CPU-only dry-run parity
-test against the measured profile arguments. Live execution of its
-dependency checks, image build, checkpoint preparation, service lifecycle
-and quality gate still needs a free four-GPU test window.
+On 2026-12-09, a single live run on four RTX PRO 6000 Blackwell Max-Q
+cards used `./start.sh` with `tp4-pcie-exl3-250-500k`, a fresh
+`MODEL_ROOT` with hardlinked packs, a fresh image build, and fresh TP4
+shards. The release checkout reference is `ab4f06c`. The launcher exited
+0 after 74m40s, with sharding taking about
+13 minutes per rank. The quality gate passed 6/6 with 100% tool-call
+success and zero deterministic differences. `./start.sh status`,
+the README chat completion request, and `./stop.sh` all succeeded.
+The original 512-token default-thinking request returned null content
+after exhausting its output budget on reasoning.
