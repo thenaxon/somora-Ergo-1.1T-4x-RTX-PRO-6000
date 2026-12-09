@@ -58,3 +58,33 @@ class ReleaseLauncherTests(unittest.TestCase):
             self.assertIn("$(touch changed)", command)
             self.assertNotIn("./bin/spark-ergo eval", output)
             self.assertEqual(set(cwd.iterdir()), before)
+
+    def test_running_container_must_belong_to_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory)
+            docker = models / "docker"
+            docker.write_text(
+                '#!/bin/sh\n'
+                'case "$1" in\n'
+                '  info) exit 0 ;;\n'
+                '  container) printf "test-container true\\n" ;;\n'
+                '  stop) printf "%s\\n" "$2" > "$MODEL_ROOT/stopped" ;;\n'
+                '  *) exit 2 ;;\n'
+                'esac\n'
+            )
+            docker.chmod(0o755)
+            env = {"PATH": f"{models}:{os.environ['PATH']}", "MODEL_ROOT": str(models)}
+            unmanaged = subprocess.run(
+                ["bash", "./stop.sh"], cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(unmanaged.returncode, 0)
+            self.assertIn("already exists", unmanaged.stderr)
+            self.assertFalse((models / "stopped").exists())
+
+            state = models / ".spark-ergo-release"
+            state.mkdir()
+            (state / "container-id").write_text("test-container\n")
+            subprocess.run(
+                ["bash", "./stop.sh"], cwd=ROOT, env=env, capture_output=True, check=True,
+            )
+            self.assertEqual((models / "stopped").read_text(), "test-container\n")

@@ -216,13 +216,29 @@ build_image() {
     trap - EXIT
 }
 
+check_shard_marker() {
+    python3 -c 'import json, sys
+from pathlib import Path
+marker = Path(sys.argv[1]) / "spark_ergo_tp_shard.json"
+expected = {
+    "mode": "tp_moe",
+    "tp_size": 4,
+    "tp_rank": int(sys.argv[2]),
+    "moe_intermediate_size_local": 1024,
+}
+if json.loads(marker.read_text()) != expected:
+    sys.exit(f"Unexpected TP4 shard metadata in {marker}")' "$1" "$2"
+}
+
 prepare_shards() {
     local rank shard
     for rank in 0 1 2 3; do
         shard=$MODEL_ROOT/$shards_rel/rank-$rank
-        if [[ $DRY_RUN == 0 && -s $shard/spark_ergo_tp_shard.json ]] &&
-            check_tokenizer "$shard" 2>/dev/null; then
-            continue
+        if [[ $DRY_RUN == 0 && -e $shard/spark_ergo_tp_shard.json ]]; then
+            check_shard_marker "$shard" "$rank"
+            if check_tokenizer "$shard" 2>/dev/null; then
+                continue
+            fi
         fi
         run docker run --rm --entrypoint python3 --user "$(id -u):$(id -g)" \
             -v "$MODEL_ROOT:/models:rw" "$IMAGE" scripts/shard_ergo_tp4.py \
@@ -231,7 +247,10 @@ prepare_shards() {
     done
 }
 
-readiness=(curl --fail --silent --show-error --noproxy '*' --max-time 2 "$base_url/health")
+ready_curl=(curl --fail --silent --show-error --noproxy '*' --max-time 2)
+model_check=(python3 -c 'import json, sys
+models = json.load(sys.stdin)["data"]
+sys.exit(not any(model["id"] == sys.argv[1] for model in models))' "$SERVED_MODEL_NAME")
 gate=(./bin/spark-ergo eval --base-url "$base_url" --model "$SERVED_MODEL_NAME")
 if [[ $DRY_RUN == 0 ]]; then
     command -v curl >/dev/null || fail 'Install curl'
@@ -263,17 +282,20 @@ fi
 
 if [[ $DRY_RUN == 1 ]]; then
     printf '# Poll until ready for up to %s seconds\n' "$READY_TIMEOUT"
-    run "${readiness[@]}"
+    run "${ready_curl[@]}" "$base_url/health"
+    printf '%s | %s\n' "$(print_command "${ready_curl[@]}" "$base_url/v1/models")" \
+        "$(print_command "${model_check[@]}")"
 else
     deadline=$((SECONDS + READY_TIMEOUT))
     while true; do
         running=$(docker container inspect --format '{{.State.Running}}' "$container_id" 2>/dev/null) ||
             fail "Server container disappeared. See docker ps -a"
         [[ $running == true ]] || fail "Server exited. See docker logs $container"
-        if "${readiness[@]}" >/dev/null 2>&1; then
+        if "${ready_curl[@]}" "$base_url/health" >/dev/null 2>&1 &&
+            "${ready_curl[@]}" "$base_url/v1/models" 2>/dev/null | "${model_check[@]}" 2>/dev/null; then
             break
         fi
-        (( SECONDS < deadline )) || fail "Readiness timed out. See docker logs $container"
+        (( SECONDS < deadline )) || fail "Readiness timed out waiting for $SERVED_MODEL_NAME at $base_url. See docker logs $container"
         sleep 2
     done
 fi
