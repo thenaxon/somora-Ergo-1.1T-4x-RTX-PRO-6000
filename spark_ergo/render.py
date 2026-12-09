@@ -6,7 +6,7 @@ import json
 import shlex
 from typing import Any
 
-from spark_ergo.config import SINGLE_HOST_TRANSPORT
+from spark_ergo.config import SINGLE_HOST_TRANSPORT, profile_decode_graph_sizes
 
 EXL3_308_PROFILE = "tp4-ring-exl3-308"
 EXL3_MIA_PROFILE = "tp4-ring-exl3-250"
@@ -139,9 +139,7 @@ def build_vllm_serve_args(
                     {
                         "mode": 0,
                         "cudagraph_mode": "NONE" if enforce_eager else "FULL_DECODE_ONLY",
-                        "decode_cudagraph_capture_request_sizes": prof.get(
-                            "decode_cudagraph_capture_request_sizes", [1, 2, 4, 8]
-                        ),
+                        "decode_cudagraph_capture_request_sizes": profile_decode_graph_sizes(prof),
                     },
                     separators=(",", ":"),
                 ),

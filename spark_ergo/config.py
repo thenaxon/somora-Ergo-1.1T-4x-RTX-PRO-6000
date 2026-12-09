@@ -26,6 +26,22 @@ def load_upstreams_lock(path: Path = DEFAULT_UPSTREAMS_LOCK) -> dict[str, Any]:
     return load_json(path)
 
 
+
+def profile_decode_graph_sizes(profile: dict[str, Any]) -> list[int]:
+    """Resolve request counts for the EXL3 decode graph captures."""
+    max_seqs = profile["max_num_seqs"]
+    if type(max_seqs) is not int or max_seqs < 1:
+        raise ValueError("max_num_seqs must be a positive integer")
+    if "decode_cudagraph_capture_request_sizes" not in profile:
+        return [size for size in (1, 2, 4, 8) if size <= max_seqs]
+    sizes = profile["decode_cudagraph_capture_request_sizes"]
+    if (not isinstance(sizes, list) or not sizes
+            or any(type(size) is not int or not 1 <= size <= max_seqs for size in sizes)
+            or sizes != sorted(set(sizes))):
+        raise ValueError("decode_cudagraph_capture_request_sizes needs increasing unique sizes within max_num_seqs")
+    return sizes
+
+
 def validate_cluster_config(cfg: dict[str, Any]) -> list[str]:
     """Return a list of validation errors (empty list means valid)."""
     errors: list[str] = []
@@ -57,6 +73,13 @@ def validate_cluster_config(cfg: dict[str, Any]) -> list[str]:
             errors.append(f"Profile '{name}': unknown model '{prof.get('model')}'")
         if prof.get("drafter") not in drafters:
             errors.append(f"Profile '{name}': unknown drafter '{prof.get('drafter')}'")
+        if prof.get("engine") == "vllm-tilelang-exl3":
+            try:
+                profile_decode_graph_sizes(prof)
+            except (KeyError, ValueError) as exc:
+                errors.append(f"Profile '{name}': {exc}")
+        elif "decode_cudagraph_capture_request_sizes" in prof:
+            errors.append(f"Profile '{name}': decode graph sizes require an EXL3 vLLM profile")
         if "route_stats" in prof and type(prof["route_stats"]) is not bool:
             errors.append(f"Profile '{name}': route_stats must be a boolean")
         if prof.get("route_stats") and prof.get("engine") != "vllm-tilelang-exl3":

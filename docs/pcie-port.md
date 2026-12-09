@@ -227,3 +227,23 @@ The former failed capacity validation and the latter OOMed before readiness.
 The opt-in [route counter recipe](route-stats.md) forces eager execution.
 Qualify one-rank counters, dump/reset boundaries and routing parity on
 the target image before using its estimates for residency planning.
+
+### Smaller decode graph trial at 500k
+
+The compact KV profile reported 505,343 available KV tokens and 1.01×
+maximum concurrency for a 500,000-token request on the PCIe host.
+Startup then exhausted VRAM during decode graph warm-up. For a lower
+concurrency trial, set `max_num_seqs` and
+`decode_cudagraph_capture_request_sizes` in the profile, or render:
+
+```bash
+./bin/spark-ergo render --profile tp4-pcie-exl3-250-full \
+  --max-num-seqs 2 --decode-graph-sizes 1,2 \
+  --bind-host 127.0.0.1 --restart-policy no
+```
+
+Capture sizes are request counts. The ordinary full profiles still
+render eight sequence slots and capture sizes 1, 2, 4 and 8. This trial
+keeps the 500k context and speculation settings, but limits concurrent
+sequences to two. `UNVERIFIED(sm_120)` Measure capture peak and compare
+quality, TTFT and C1/C2 throughput to the corresponding control.

@@ -69,6 +69,28 @@ class TestDoctorAndRender(unittest.TestCase):
         self.assertNotIn("--disable-hybrid-kv-cache-manager", argv)
         self.assertNotIn("--enforce-eager", argv)
 
+    def test_exl3_capture_sizes_follow_sequence_cap(self) -> None:
+        profile = "tp4-pcie-exl3-250-full"
+        options = self.cfg["profiles"][profile]
+        options["max_num_seqs"] = 2
+        (plan,) = render_cluster_plan(self.cfg, {}, profile)
+        argv = plan["argv"]
+        self.assertEqual(argv[argv.index("--max-num-seqs") + 1], "2")
+        compilation = json.loads(argv[argv.index("--compilation-config") + 1])
+        self.assertEqual(compilation["decode_cudagraph_capture_request_sizes"], [1, 2])
+
+        options["decode_cudagraph_capture_request_sizes"] = [2]
+        (plan,) = render_cluster_plan(self.cfg, {}, profile)
+        argv = plan["argv"]
+        compilation = json.loads(argv[argv.index("--compilation-config") + 1])
+        self.assertEqual(compilation["decode_cudagraph_capture_request_sizes"], [2])
+
+        for sizes in ([1, 4], [2, 1], [1, 1], [], [True]):
+            with self.subTest(sizes=sizes):
+                options["decode_cudagraph_capture_request_sizes"] = sizes
+                with self.assertRaisesRegex(ValueError, "within max_num_seqs"):
+                    render_cluster_plan(self.cfg, {}, profile)
+
     def test_pcie_live_doctor_checks_rank_zero_sentencepiece_model(self) -> None:
         profile = "tp4-pcie-exl3-250"
         with TemporaryDirectory() as tmp:
