@@ -321,6 +321,181 @@
         "SPARK_ERGO_DECODE_RS_MIN_TOKENS": "16"
       }
     },
+    "tp4-pcie-exl3-250-500k": {
+      "phase": "measured-500k",
+      "host_embedding": true,
+      "rope_cache_cap": true,
+      "startup_memory_report": true,
+      "engine": "vllm-tilelang-exl3",
+      "transport": "single-host-pcie",
+      "tp_size": 4,
+      "model": "ergo-exl3-2.5bpw",
+      "drafter": "ergo-dspark-exl3-4bit",
+      "local_model_shards": "/models/ergo-exl3-250-tp4",
+      "local_drafter": "/models/Ergo-dspark-EXL3-4bit",
+      "fp8_dense": true,
+      "resident_weights_gib_per_rank": 85.40456295013428,
+      "draft_weight_payload_bytes_per_rank": 678260738,
+      "startup_memory_reference": {
+        "driver_used_mib_per_rank": 94880,
+        "kv_pool_gib_per_rank": 4.15625
+      },
+      "kv_cache_dtype": "fp8",
+      "load_format": "direct",
+      "gpu_memory_utilization": 0.98,
+      "speculative_decoding": true,
+      "disable_hybrid_kv_cache_manager": false,
+      "enable_prefix_caching": true,
+      "hybrid_kv_max_concurrent_batches": 2,
+      "kv_pool_gib_per_rank": 4.15625,
+      "kv_cache_memory_bytes": 4462739456,
+      "max_model_len": 500000,
+      "max_num_seqs": 8,
+      "max_num_batched_tokens": 1024,
+      "num_speculative_tokens": 7,
+      "environment": {
+        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+        "SPARK_ERGO_COMPACT_KV_GROUPS": "1",
+        "SPARK_ERGO_PROMPT_LOGPROB_CHUNK_ROWS": "64",
+        "SPARK_ERGO_TP_MOE_GROUPED_PREFILL": "1",
+        "SPARK_ERGO_DECODE_MOE_SM121": "1",
+        "SPARK_ERGO_DECODE_RS_MIN_TOKENS": "16"
+      },
+      "tp_moe_chunk_tokens": 1024,
+      "gpu_measurements": {
+        "commit": "897ff6b",
+        "hardware": "4x RTX PRO 6000 Blackwell",
+        "startup_mib_per_rank_at_2_seqs_512": {
+          "capped": 94404,
+          "uncapped": 94880
+        },
+        "rope_rows_per_table": 500008,
+        "prompt_tokens": [
+          247597,
+          481556
+        ],
+        "successful_sweep": [
+          {
+            "max_num_seqs": 2,
+            "chunk_tokens": 512,
+            "loaded_mib_per_rank": 94674,
+            "ttft_seconds": [
+              219,
+              510
+            ]
+          },
+          {
+            "max_num_seqs": 2,
+            "chunk_tokens": 1024,
+            "loaded_mib_per_rank": 94962,
+            "ttft_seconds": [
+              195,
+              467
+            ]
+          },
+          {
+            "max_num_seqs": 4,
+            "chunk_tokens": 512,
+            "loaded_mib_per_rank": 94872,
+            "ttft_seconds": [
+              null,
+              520
+            ]
+          },
+          {
+            "max_num_seqs": 4,
+            "chunk_tokens": 1024,
+            "loaded_mib_per_rank": 95218,
+            "ttft_seconds": [
+              188,
+              457
+            ]
+          },
+          {
+            "max_num_seqs": 8,
+            "chunk_tokens": 512,
+            "loaded_mib_per_rank": 95168,
+            "ttft_seconds": [
+              null,
+              520
+            ]
+          },
+          {
+            "max_num_seqs": 8,
+            "chunk_tokens": 1024,
+            "loaded_mib_per_rank": 95420,
+            "ttft_seconds": [
+              197,
+              469
+            ]
+          }
+        ],
+        "quality_gate_passed": 6,
+        "quality_gate_total": 6,
+        "ooms_in_successful_sweep": 0,
+        "approximate_ttft_points": [
+          {"max_num_seqs": 4, "chunk_tokens": 512, "prompt_tokens": 481556},
+          {"max_num_seqs": 8, "chunk_tokens": 512, "prompt_tokens": 481556}
+        ],
+        "heat_soaked_decode": {"temperature_c_approx": 92, "slowdown_pct_approx": [5, 10]},
+        "prefill_tok_s_approx": {
+          "2_seqs_chunk_1024": 1690,
+          "8_seqs_chunk_1024_8k_prompt": 1760
+        },
+        "decode_repeats_at_8_seqs_chunk_1024_tok_s": {
+          "k7": {
+            "c1": [
+              165,
+              157,
+              154
+            ],
+            "c2": [
+              177,
+              219,
+              203
+            ],
+            "c4": [
+              289,
+              289,
+              286
+            ],
+            "c8": [
+              405,
+              330,
+              348
+            ],
+            "code_8000_tokens": [
+              105,
+              119,
+              90
+            ]
+          },
+          "k5": {
+            "c1": [
+              134,
+              128,
+              129
+            ],
+            "c4": [
+              328,
+              336,
+              337
+            ],
+            "c8": [
+              316,
+              300,
+              385
+            ]
+          }
+        },
+        "failed_startup": {
+          "max_num_seqs": 8,
+          "chunk_tokens": 2048,
+          "required_kv_gib_per_rank": 4.21,
+          "available_kv_gib_per_rank": 4.16
+        }
+      }
+    },
     "tp4-ring-mxfp4-stream": {
       "phase": "mxfp4-stream",
       "engine": "vllm-tilelang",

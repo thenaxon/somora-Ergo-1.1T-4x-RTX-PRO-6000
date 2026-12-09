@@ -93,8 +93,9 @@ def cmd_budget(cfg_path: Path, profile: str | None, as_json: bool) -> int:
             f"{roofline}"
         )
         if b.gpu_capacity_gib_per_rank is not None:
+            vram_label = "Modeled VRAM" if b.gpu_measurements is not None else "VRAM"
             print(
-                f"  VRAM {b.total_used_gib_per_rank:.2f}/{b.gpu_capacity_gib_per_rank:.1f} GiB/card, "
+                f"  {vram_label} {b.total_used_gib_per_rank:.2f}/{b.gpu_capacity_gib_per_rank:.1f} GiB/card, "
                 f"estimated host load RAM {b.estimated_load_host_ram_gib:g} GiB, "
                 f"container RAM cap {b.host_container_limit_gib:g}/{b.host_ram_gib:g} GiB"
             )
@@ -103,6 +104,24 @@ def cmd_budget(cfg_path: Path, profile: str | None, as_json: bool) -> int:
                     f"  Startup estimate from a {b.startup_reference_mib_per_rank:g} MiB/card driver reference, "
                     f"RoPE {b.rope_cache_bytes_per_rank / 1024**2:.2f} MiB/card "
                     f"(saves {b.rope_cache_savings_bytes_per_rank / 1024**2:.2f} MiB)"
+                )
+            if b.gpu_measurements is not None:
+                measurements = b.gpu_measurements
+                startup = measurements["startup_mib_per_rank_at_2_seqs_512"]
+                print(
+                    f"  Measured startup at 2 sequences, chunk 512: "
+                    f"{startup['capped']:,} MiB/card capped, {startup['uncapped']:,} uncapped"
+                )
+                for run in measurements["successful_sweep"]:
+                    print(
+                        f"  Measured load at {run['max_num_seqs']} sequences, chunk {run['chunk_tokens']}: "
+                        f"{run['loaded_mib_per_rank']:,} MiB/card"
+                    )
+                failure = measurements["failed_startup"]
+                print(
+                    f"  Startup failed at {failure['max_num_seqs']} sequences, chunk {failure['chunk_tokens']}: "
+                    f"needed {failure['required_kv_gib_per_rank']:.2f} GiB KV/card, "
+                    f"available {failure['available_kv_gib_per_rank']:.2f} GiB"
                 )
             if b.minimum_kv_gib_per_rank is not None:
                 print(

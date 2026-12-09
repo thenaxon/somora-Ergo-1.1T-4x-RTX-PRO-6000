@@ -43,6 +43,7 @@ class ProfileBudget:
     startup_reference_mib_per_rank: float | None = None
     rope_cache_bytes_per_rank: int | None = None
     rope_cache_savings_bytes_per_rank: int | None = None
+    gpu_measurements: dict[str, Any] | None = None
     host_ram_gib: float | None = None
     host_container_limit_gib: float | None = None
     estimated_load_host_ram_gib: float | None = None
@@ -298,6 +299,7 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
         startup_reference_mib_per_rank=startup_reference["driver_used_mib_per_rank"] if startup_reference else None,
         rope_cache_bytes_per_rank=rope_bytes,
         rope_cache_savings_bytes_per_rank=rope_saving,
+        gpu_measurements=prof.get("gpu_measurements"),
         host_ram_gib=float(host["system_memory_gib"]) if single_host else None,
         host_container_limit_gib=container_limit if single_host else None,
         estimated_load_host_ram_gib=float(host["load_host_ram_gib"]) if single_host else None,

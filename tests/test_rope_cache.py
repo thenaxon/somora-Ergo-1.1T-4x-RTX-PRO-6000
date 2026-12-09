@@ -122,6 +122,48 @@ class TestRopeCache(unittest.TestCase):
         self.assertNotIn("SPARK_ERGO_ROPE_CACHE_CAP=1", render("tp4-pcie-exl3-250-full"))
         self.assertIn("SPARK_ERGO_ROPE_CACHE_CAP=1", render("tp4-pcie-exl3-250-full", "--rope-cache-cap"))
 
+    def test_recommended_render_matches_measured_trial_and_allows_overrides(self):
+        def render(profile, *extra):
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(cli_main(["render", "--profile", profile, "--json", *extra]), 0)
+            return json.loads(stdout.getvalue())[0]["argv"]
+
+        name = "tp4-pcie-exl3-250-500k"
+        trial = render(PROFILE, "--max-num-seqs", "8", "--decode-graph-sizes", "1,2,4,8",
+                       "--max-num-batched-tokens", "1024", "--moe-chunk-tokens", "1024")
+        recommended = render(name)
+        trial[trial.index(f"SPARK_ERGO_PROFILE={PROFILE}")] = f"SPARK_ERGO_PROFILE={name}"
+        model_arg = trial.index("--served-model-name") + 1
+        self.assertEqual(trial[model_arg], f"amazon-ergo-{PROFILE}")
+        self.assertEqual(recommended[model_arg], f"amazon-ergo-{name}")
+        trial[model_arg] = recommended[model_arg]
+        self.assertEqual(recommended, trial)
+        self.assertIn("PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True", recommended)
+        self.assertIn("SPARK_ERGO_TP_MOE_CHUNK_TOKENS=1024", recommended)
+        compilation = json.loads(recommended[recommended.index("--compilation-config") + 1])
+        self.assertEqual(compilation["decode_cudagraph_capture_request_sizes"], [1, 2, 4, 8])
+        spec = json.loads(recommended[recommended.index("--speculative-config") + 1])
+        self.assertEqual(spec["num_speculative_tokens"], 7)
+        override = render(name, "--max-num-seqs", "2", "--decode-graph-sizes", "1",
+                          "--max-num-batched-tokens", "512", "--moe-chunk-tokens", "256",
+                          "--spec-tokens", "5", "--no-rope-cache-cap")
+        self.assertIn("SPARK_ERGO_ROPE_CACHE_CAP=0", override)
+        self.assertIn("SPARK_ERGO_TP_MOE_CHUNK_TOKENS=256", override)
+        self.assertEqual(override[override.index("--max-num-batched-tokens") + 1], "512")
+        self.assertEqual(override[override.index("--max-num-seqs") + 1], "2")
+        compilation = json.loads(override[override.index("--compilation-config") + 1])
+        self.assertEqual(compilation["decode_cudagraph_capture_request_sizes"], [1])
+        spec = json.loads(override[override.index("--speculative-config") + 1])
+        self.assertEqual(spec["num_speculative_tokens"], 5)
+
+    def test_recommended_budget_exposes_gpu_observations(self):
+        budget = compute_profile_budget(load_cluster_config(), "tp4-pcie-exl3-250-500k")
+        measured = budget.gpu_measurements
+        self.assertEqual(measured["startup_mib_per_rank_at_2_seqs_512"]["capped"], 94404)
+        self.assertEqual(measured["successful_sweep"][-1]["loaded_mib_per_rank"], 95420)
+        self.assertEqual(measured["failed_startup"]["chunk_tokens"], 2048)
+        self.assertTrue(budget.fits_context)
+
     def test_memory_report_deduplicates_rotary_tables(self):
         def cache(address):
             storage = SimpleNamespace(data_ptr=lambda: address, nbytes=lambda: 500008 * 128 * 4)

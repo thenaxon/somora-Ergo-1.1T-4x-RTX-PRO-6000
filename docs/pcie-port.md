@@ -410,3 +410,48 @@ The scheduler and MoE chunk flags are independent. If the wider pair
 OOMs, retain the scheduler setting and lower only the MoE chunk for
 the next isolated trial. Save phase reports, peaks under load, the
 quality gate and throughput/TTFT at the admitted concurrency.
+
+### Recommended 500k profile
+
+Use `tp4-pcie-exl3-250-500k` for the measured TP4 PCIe configuration.
+It enables compact KV groups, host embedding, the FP32 RoPE cap and
+expandable allocator segments. It uses eight sequences, graph request
+sizes 1, 2, 4 and 8, scheduler and MoE chunks of 1024, and DSpark K=7.
+
+```bash
+./bin/spark-ergo render --profile tp4-pcie-exl3-250-500k \
+  --bind-host 127.0.0.1 --restart-policy no
+```
+
+Measured on four RTX PRO 6000 Blackwell cards with the 2.5 bpw pack and
+image rebuilt from `897ff6b`. Both RoPE tables reported 500,008 rows.
+At two sequences and chunk 512, startup used 94,404 MiB/card capped
+versus 94,880 MiB uncapped, a measured saving of 476 MiB/card.
+
+| Sequences | Scheduler and MoE chunk | Loaded MiB/card | TTFT at 247,597 tokens | TTFT at 481,556 tokens |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 512 | 94,674 | 219 s | 510 s |
+| 2 | 1024 | 94,962 | 195 s | 467 s |
+| 4 | 512 | 94,872 | — | ~520 s |
+| 4 | 1024 | 95,218 | 188 s | 457 s |
+| 8 | 512 | 95,168 | — | ~520 s |
+| 8 | 1024 | 95,420 | 197 s | 469 s |
+| 8 | 2048 | Startup failed | — | — |
+
+Each successful point passed the 6/6 quality gate and answered both
+long prompts correctly with zero OOMs. Tests were single runs except
+for the decode repeats below. Prefill was about 1,690 tok/s at two
+sequences and chunk 1024, and about 1,760 tok/s on the 8k prompt at
+eight sequences and chunk 1024.
+
+| Draft depth at eight sequences, chunk 1024 | C1 tok/s | C2 tok/s | C4 tok/s | C8 tok/s | 8,000-token code tok/s |
+| --- | --- | --- | --- | --- | --- |
+| K=7 | 165 / 157 / 154 | 177 / 219 / 203 | 289 / 289 / 286 | 405 / 330 / 348 | 105 / 119 / 90 |
+| K=5 | 134 / 128 / 129 | — | 328 / 336 / 337 | 316 / 300 / 385 | — |
+
+K=7 stays the default. Decode speed fell roughly 5–10% once the cards
+were heat-soaked at about 92 °C. With eight sequences, chunk 2048
+failed at startup when the cards filled and the KV check reported
+4.21 GiB required with 4.16 GiB available. Chunk 1024 is the validated
+ceiling for this configuration. The long-prompt results cover one
+request at a time, with 481,556 tokens as the longest tested prompt.
