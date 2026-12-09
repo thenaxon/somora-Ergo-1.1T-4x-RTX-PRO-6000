@@ -4,7 +4,7 @@
   "hardware": null,
   "benchmark_commit": "ab4f06cf6f4831e72139d779cdac13a575c91d78",
   "started_utc": "2026-12-09T11:42:46.346722+00:00",
-  "command": "/usr/bin/python3 scripts/bench_endpoint.py --base-url http://127.0.0.1:8013 --model amazon-ergo --decode-tokens 128 --concurrencies 1 --prefills 48000,96000 --output /data/ergo/release-test/compare-prefill-extra3.json",
+  "command": "/usr/bin/python3 scripts/bench_endpoint.py --base-url http://127.0.0.1:8013 --model amazon-ergo --decode-tokens 128 --concurrencies 1 --prefills 48000,96000 --output compare-prefill-extra3.json",
   "decode": [
     {
       "concurrency": 1,
