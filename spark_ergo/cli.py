@@ -146,6 +146,8 @@ def cmd_render(
     spec_tokens: int | None = None,
     max_num_seqs: int | None = None,
     decode_graph_sizes: str | None = None,
+    compact_decode_workspace: bool = False,
+    trim_startup_scratch: bool = False,
 ) -> int:
     cfg = load_cluster_config(cfg_path)
     prof_name = profile or cfg["default_profile"]
@@ -163,6 +165,10 @@ def cmd_render(
             ]
         except ValueError as exc:
             raise ValueError("--decode-graph-sizes needs comma-separated request counts") from exc
+    if compact_decode_workspace:
+        prof["compact_decode_workspace"] = True
+    if trim_startup_scratch:
+        prof["trim_startup_scratch"] = True
     if route_stats:
         prof["route_stats"] = True
     if spec_tokens is not None:
@@ -333,6 +339,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--spec-tokens", type=int, help="Fixed EXL3 draft depth. Use 0 to disable speculation")
     p_ren.add_argument("--max-num-seqs", type=int, help="Override the profile's sequence cap")
     p_ren.add_argument("--decode-graph-sizes", help="Comma-separated EXL3 graph capture request counts")
+    p_ren.add_argument("--compact-decode-workspace", action="store_true", help="Bound eager decode scratch by profile rows")
+    p_ren.add_argument("--trim-startup-scratch", action="store_true", help="Clear cached MoE scratch before KV allocation")
     p_ren.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_eval = sub.add_parser("eval", help="Run quality, tool-calling, determinism, and KL gate against an endpoint")
@@ -380,6 +388,8 @@ def main(argv: list[str] | None = None) -> int:
                 hf_cache_host_dir=args.hf_cache_dir, cache_host_dir=args.cache_dir,
                 route_stats=args.route_stats, spec_tokens=args.spec_tokens,
                 max_num_seqs=args.max_num_seqs, decode_graph_sizes=args.decode_graph_sizes,
+                compact_decode_workspace=args.compact_decode_workspace,
+                trim_startup_scratch=args.trim_startup_scratch,
             )
         except ValueError as exc:
             parser.error(str(exc))

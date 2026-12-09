@@ -37,7 +37,9 @@ class TestDoctorAndRender(unittest.TestCase):
         for name in self.cfg["profiles"]:
             results = run_offline_doctor(self.cfg, self.nodes, name)
             failed = [r for r in results if not r.ok]
-            expected = ["budget.pcie_vram"] if name == "tp4-pcie-exl3-250-full" else []
+            expected = ["budget.pcie_vram"] if name in {
+                "tp4-pcie-exl3-250-full", "tp4-pcie-exl3-250-full-host-embed",
+            } else []
             self.assertEqual([check.name for check in failed], expected)
 
     def test_pcie_render_uses_one_local_tp4_container(self) -> None:

@@ -273,6 +273,21 @@ def render_rank_command(
         from spark_ergo.vllm_plugin.route_stats import DEFAULT_PATH
 
         env.setdefault("SPARK_ERGO_ROUTE_STATS_PATH", prof.get("route_stats_path", DEFAULT_PATH))
+    if prof.get("compact_decode_workspace"):
+        from spark_ergo.vllm_plugin.decode_moe_sm121 import MAX_DECODE_MOE_ROWS
+
+        if engine != "vllm-tilelang-exl3" or not single_host:
+            raise ValueError("Compact decode workspace requires single-host EXL3 vLLM")
+        depth = prof.get("num_speculative_tokens", 4) if prof.get("speculative_decoding", True) else 0
+        env["SPARK_ERGO_DECODE_WORKSPACE_ROWS"] = str(min(
+            MAX_DECODE_MOE_ROWS, prof["max_num_seqs"] * (depth + 1)
+        ))
+    if prof.get("trim_startup_scratch"):
+        env["SPARK_ERGO_TRIM_STARTUP_SCRATCH"] = "1"
+    if prof.get("host_embedding"):
+        if engine != "vllm-tilelang-exl3" or not single_host:
+            raise ValueError("Host embedding requires single-host EXL3 vLLM")
+        env["SPARK_ERGO_HOST_EMBEDDING"] = "1"
     mgmt_if = node.get("management_ifname") or nodes_cfg.get("management_ifname")
     if mgmt_if and any(
         k in env for k in ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")

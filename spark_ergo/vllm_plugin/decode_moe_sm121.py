@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 from functools import lru_cache
 from pathlib import Path
@@ -35,34 +36,72 @@ def _load_decode_moe_sm121():
     return run, worklist_words()
 
 
-def _workspace(x, slots, inter_size, stream, worklist_words):
+def _allocate_workspace(device, slots, hidden, inter_size, worklist_words):
+    import torch
+
+    return (
+        torch.empty(worklist_words, dtype=torch.int32, device=device),
+        torch.empty((slots, hidden), dtype=torch.half, device=device),
+        torch.empty((slots, inter_size), dtype=torch.half, device=device),
+    )
+
+
+def clear_decode_workspaces() -> None:
+    """Drop the current thread's eager caches. Call at a synchronized boundary."""
+    _WORKSPACES.buffers = {}
+
+
+
+@contextmanager
+def temporary_eager_decode_workspaces():
+    """Keep capture warm-up allocations separate from serving-stream scratch."""
+    previous = getattr(_WORKSPACES, "buffers", None)
+    _WORKSPACES.buffers = {}
+    try:
+        yield
+    finally:
+        _WORKSPACES.buffers = previous
+
+
+def _cached_workspace(device, stream, slots, hidden, inter_size, worklist_words, eager_slots):
+    # With a profile bound, every supported row count shares this one slot
+    # capacity. Bigger eager batches use a transient buffer.
+    if eager_slots and slots > eager_slots:
+        return _allocate_workspace(device, slots, hidden, inter_size, worklist_words)
+    capacity = eager_slots or slots
+    cache = getattr(_WORKSPACES, "buffers", None)
+    if cache is None:
+        cache = _WORKSPACES.buffers = {}
+    key = (device, stream.cuda_stream, capacity, hidden, inter_size, worklist_words)
+    if key not in cache:
+        cache[key] = _allocate_workspace(device, capacity, hidden, inter_size, worklist_words)
+    return cache[key]
+
+
+def prepare_decode_warmup_workspace(device, rows, hidden, inter_size, top_k):
+    """Preallocate on the eager warm-up stream before its first forward."""
+    import torch
+
+    stream = torch.cuda.current_stream(device)
+    _, worklist_words = _load_decode_moe_sm121()
+    capacity = rows * top_k
+    _cached_workspace(device, stream, capacity, hidden, inter_size, worklist_words, capacity)
+
+
+def _workspace(x, slots, inter_size, stream, worklist_words, eager_slots=0):
     import torch
 
     hidden = x.shape[1]
-    capturing = torch.cuda.is_current_stream_capturing()
-    if not capturing:
-        cache = getattr(_WORKSPACES, "buffers", None)
-        if cache is None:
-            cache = _WORKSPACES.buffers = {}
-        key = (x.device, stream.cuda_stream, slots, hidden, inter_size)
-        if key in cache:
-            return cache[key]
-
-    # Graph captures own their scratch through the graph allocator. Eager calls
-    # on the same stream reuse buffers across layers.
-    buffers = (
-        torch.empty(worklist_words, dtype=torch.int32, device=x.device),
-        x.new_empty((slots, hidden), dtype=torch.half),
-        x.new_empty((slots, inter_size), dtype=torch.half),
-    )
-    if not capturing:
-        cache[key] = buffers
-    return buffers
+    if torch.cuda.is_current_stream_capturing():
+        # Keep captured allocations graph-private. Eager buffers may be live
+        # on a different stream and can be dropped after warm-up.
+        return _allocate_workspace(x.device, slots, hidden, inter_size, worklist_words)
+    return _cached_workspace(x.device, stream, slots, hidden, inter_size, worklist_words, eager_slots)
 
 
 def decode_moe_sm121_into(
     x, topk_ids, up_ptrs, down_ptrs, bit_tables, inter_size, mul1, up_inv_scale_sq,
-    out_routes, slot_offset=0, shared_partial=None,
+    out_routes, slot_offset=0, shared_partial=None, *, eager_workspace_rows=0,
 ) -> None:
     """Write local EXL3 partials to contiguous ``out_routes[T, top_k + slot_offset, H]``.
 
@@ -129,7 +168,9 @@ def decode_moe_sm121_into(
         if x.data_ptr() % (4 * x.element_size()):
             x = x.clone()
         ids = topk_ids.contiguous()
-        work, rotated, act = _workspace(x, rows * top_k, inter_size, stream, worklist_words)
+        work, rotated, act = _workspace(
+            x, rows * top_k, inter_size, stream, worklist_words, eager_workspace_rows * top_k
+        )
         error = run(
             x.data_ptr(), ids.data_ptr(), rows, top_k, experts, hidden, inter_size,
             *(t.data_ptr() for t in (*up_ptrs, bit_tables[0], *down_ptrs, bit_tables[1])),

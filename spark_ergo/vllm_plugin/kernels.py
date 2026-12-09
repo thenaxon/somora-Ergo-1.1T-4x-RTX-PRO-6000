@@ -336,6 +336,11 @@ def ergo_ep_rmsnorm_combine_compact(
     return out_fp32.to(out_dtype)
 
 
+def clear_mixedk_workspaces() -> None:
+    """Release cached eager mixed-K scratch at a synchronized boundary."""
+    _TP_MOE_WORKSPACE.buffers = {}
+
+
 def _mixedk_workspace(
     ext: Any, x: Any, inter_size: int, buffer_rows: int, capturing: bool,
 ) -> tuple[Any, ...]:

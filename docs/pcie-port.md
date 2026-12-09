@@ -247,3 +247,53 @@ render eight sequence slots and capture sizes 1, 2, 4 and 8. This trial
 keeps the 500k context and speculation settings, but limits concurrent
 sequences to two. `UNVERIFIED(sm_120)` Measure capture peak and compare
 quality, TTFT and C1/C2 throughput to the corresponding control.
+
+### 500k weight and scratch trials
+
+`UNVERIFIED(sm_120)` Run the options independently before combining them.
+
+- **Pinned input embedding.** Use the separate
+  `tp4-pcie-exl3-250-full-host-embed` profile (`host_embedding: true`).
+  The 262,144 × 8192 vocabulary matrix, sharded across four ranks and
+  stored as BF16, is 1 GiB per rank before any padding. The trial moves
+  the loaded shard to pinned RAM after the worker loads both models and
+  retains vLLM's CUDA UVA view. CUDA reads only the indexed rows over PCIe.
+  The image's normal TP embedding masks off-rank IDs then AllReduces.
+  Its sequence-parallel path calls the same local quant-method lookup
+  before ReduceScatter. The trial disables the fused embedding kernel
+  on the mapped module and preserves those existing reductions. Check
+  that the mapped weight leaves GPU allocator usage, that the pinned
+  allocation fits host/container limits, and that lookup parity and
+  graph replay hold. Measure TTFT and decode at fixed request counts.
+  The profile budget leaves the projected saving out until measured.
+- **Draft weights.** The image can share the embedding module itself
+  after loading the draft. The local EXL3 drafter marks its placeholder
+  input embedding as shareable. Its own quantized head is marked
+  separately when loaded. vLLM shares a target head only when vocabulary
+  and ownership checks permit. An independent head (including a pruned
+  draft head) carries model-specific logits and cannot be deduplicated
+  by shape. The offload option preserves embedding aliases and rejects
+  any tie between the input shard and an output head.
+- **Eager decode scratch.** `compact_decode_workspace: true` or
+  `render --compact-decode-workspace` uses one cache capacity per eager
+  stream, derived from `max_num_seqs × (K + 1)` and capped at 64 kernel
+  rows. Larger eager inputs get transient buffers. At C2 and K=7, the
+  rotated and activation tensors total 2.25 MiB, plus the small fixed
+  worklist from the CUDA ABI. Stock scratch tensors already use actual
+  rows, but the eager cache keeps separate entries for different row
+  counts. The image pre-warms each graph with an eager forward. The trial
+  reserves the eager buffer before the first eligible warm-up forward
+  on that stream and releases its cache after the capture pass. The
+  recorded graphs retain their own allocations. The reported 20 MiB
+  request is an allocator request, so this change does not promise a
+  20 MiB saving or establish the total memory shortfall.
+- **Loader and profiling leftovers.** The direct loader's 64 MiB staging
+  slab, temporary CPU reads and vocabulary chunks are local to the
+  consumed iterator, and the loader runs GC and cache cleanup. EXL3's
+  safe scales and pointer tables are live decode state. The original
+  startup flush already clears grouped-prefill scratch when KV is
+  explicit. Set `trim_startup_scratch: true` or
+  `render --trim-startup-scratch` to also release eager standalone and
+  mixed-K scratch after profiling and before KV allocation. Measure
+  allocator reserved/allocated and free bytes across the boundary.
+  Do not count page-cache or freed CPU staging as VRAM savings.

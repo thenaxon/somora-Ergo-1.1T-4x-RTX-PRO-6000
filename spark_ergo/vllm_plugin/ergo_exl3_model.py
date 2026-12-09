@@ -182,6 +182,7 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
         self.n_physical_experts = local_experts
         self.n_local_physical_experts = local_experts
         self.top_k = int(config.num_experts_per_tok)
+        self._decode_workspace_rows = int(os.environ.get("SPARK_ERGO_DECODE_WORKSPACE_ROWS", "0"))
         self.routed_scaling_factor = float(config.moe_routed_scaling_factor or 1.0)
         self.prefix = prefix
         self.fuses_shared_expert = False
@@ -651,6 +652,7 @@ class ErgoExl3TPMoEFeedForward(ErgoMoEFeedForward):
                 routes,
                 slot_offset=1,
                 shared_partial=shared_partial.contiguous(),
+                eager_workspace_rows=self._decode_workspace_rows,
             )
             del shared_partial
         else:

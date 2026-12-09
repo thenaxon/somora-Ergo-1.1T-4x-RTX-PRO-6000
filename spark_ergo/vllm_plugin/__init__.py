@@ -15,6 +15,7 @@ def _install_kv_alloc_cache_flush_patch() -> None:
     UMA Sparks, stranded caching-allocator segments can cause KV allocation OOMs.
     """
     import gc
+    import os
     import torch
 
     try:
@@ -26,10 +27,12 @@ def _install_kv_alloc_cache_flush_patch() -> None:
     orig = Worker.determine_available_memory
 
     def _wrapped(self):
-        if not getattr(self.cache_config, "kv_cache_memory_bytes", None):
+        explicit_kv = getattr(self.cache_config, "kv_cache_memory_bytes", None)
+        trim_scratch = os.environ.get("SPARK_ERGO_TRIM_STARTUP_SCRATCH") == "1"
+        if not explicit_kv and not trim_scratch:
             return orig(self)
         scoped = getattr(self, "_scoped_allocator_max_split", None)
-        if callable(scoped):
+        if explicit_kv and callable(scoped):
             with scoped(max_split_size_mb=512):
                 out = orig(self)
         else:
@@ -40,6 +43,12 @@ def _install_kv_alloc_cache_flush_patch() -> None:
             before_free = torch.cuda.mem_get_info()[0] / (1024**3)
             torch.cuda.synchronize()
             clear_grouped_prefill_workspaces()
+            if trim_scratch:
+                from spark_ergo.vllm_plugin.decode_moe_sm121 import clear_decode_workspaces
+                from spark_ergo.vllm_plugin.kernels import clear_mixedk_workspaces
+
+                clear_decode_workspaces()
+                clear_mixedk_workspaces()
             gc.collect()
             torch.cuda.empty_cache()
             after_free = torch.cuda.mem_get_info()[0] / (1024**3)
@@ -90,6 +99,7 @@ def register() -> None:
     from spark_ergo.vllm_plugin.ergoq_loader import register_ergo_exl3_quant
     from spark_ergo.vllm_plugin.prefill_profiler import install_prefill_profiler
     from spark_ergo.vllm_plugin.sparknet_comm import install_sparknet_communicator_patch
+    from spark_ergo.vllm_plugin.startup_tuning import install_startup_tuning
     from spark_ergo.vllm_plugin.triton_attn_sm121 import install_sm121_triton_attn_patch
 
     from spark_ergo.vllm_plugin.memory_tuning import install_memory_tuning
@@ -100,6 +110,7 @@ def register() -> None:
     install_sm121_triton_attn_patch()
     _install_nccl_high_priority_patch()
     _install_kv_alloc_cache_flush_patch()
+    install_startup_tuning()
     install_prefill_profiler()
 
     from vllm.config import LoadConfig
