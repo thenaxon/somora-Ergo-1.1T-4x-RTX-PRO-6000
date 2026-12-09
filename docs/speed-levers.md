@@ -12,7 +12,7 @@ reported VRAM under load was 96,548 MiB/card, leaving 1,339 MiB in that
 driver view. First light's 20 tok/s comes from a different configuration
 and cannot isolate any one optimization. The 500k profile is an
 unverified memory experiment. Establish a separate qualified baseline
-before quoting any speed at 500k. [Measurement record](brief-2-results.md)
+before quoting any speed at 500k. [Measurement record](dev/pcie-qualification-history.md)
 · [Profiles](../config/cluster.json)
 
 The 3.08 and 3.25 bpw cases are designs for uniform EXL3 packs, with TP4

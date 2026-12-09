@@ -28,7 +28,7 @@ A separate mount smoke test copied `test_grouped_prefill_fp8.py`,
 Running `PYTHONPATH="$PWD" python3 -m unittest discover -s "$test_mount" -q`
 from the checkout ran 37 tests with 14 passes and 23 skips.
 
-Use the [PCIe qualification checklist](pcie-port.md) for GPU follow-up.
+Use the [PCIe qualification checklist](../pcie-port.md) for GPU follow-up.
 Record the command, profile, image digest, hardware, commit and date with
 each result. Repeat the 256k baseline to establish noise before attributing
 TTFT and throughput changes to a control.
@@ -46,7 +46,7 @@ compatibility changes applied. It ran 195 tests with 132 passes and
 63 skips. A separate CPU check exercised the copied planner's
 `_bucket_layers` and `KVCacheGroup.from_layers` with synthetic layer
 configs and confirmed eight 8-layer groups and one 5-layer draft group.
-The [500k planner estimate](pcie-port.md#hybrid-kv-cache) and the scoring
+The [500k planner estimate](../pcie-port.md#hybrid-kv-cache) and the scoring
 chunk limit remain GPU-unverified.
 
 ## 500k capture follow-up

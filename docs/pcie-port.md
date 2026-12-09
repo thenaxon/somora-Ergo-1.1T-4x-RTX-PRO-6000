@@ -455,3 +455,10 @@ failed at startup when the cards filled and the KV check reported
 4.21 GiB required with 4.16 GiB available. Chunk 1024 is the validated
 ceiling for this configuration. The long-prompt results cover one
 request at a time, with 481,556 tokens as the longest tested prompt.
+
+### Release launcher qualification
+
+`UNVERIFIED(sm_120a)` The release launcher has a CPU-only dry-run parity
+test against the measured profile arguments. Live execution of its
+dependency checks, image build, checkpoint preparation, service lifecycle
+and quality gate still needs a free four-GPU test window.

@@ -1,0 +1,16 @@
+somora-Ergo-1.1T-4x-RTX-PRO-6000
+
+This project includes and modifies spark-ergo by Mike Hjazeen / Agentic Labs
+Copyright 2026 Agentic Labs
+(https://github.com/mjjjjaazing/spark-ergo), licensed under the Apache License,
+Version 2.0. See LICENSE for the complete license text.
+
+This fork adds single-host PCIe support for four RTX PRO 6000 Blackwell cards,
+PCIe memory and KV-cache tuning, and the launcher and benchmark documentation
+for the PCIe recipe. It retains the upstream DGX Spark serving path.
+
+The container builds with components from vLLM and ExLlamaV3. Their source
+locations and pinned versions are recorded in upstreams.lock.json.
+
+Amazon Ergo and Ergo-dspark model weights are distributed separately under the
+Amazon Ergo Open-Weights License. See the README for model sources and credits.
