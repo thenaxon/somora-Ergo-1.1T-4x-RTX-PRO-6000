@@ -148,6 +148,7 @@ def cmd_render(
     decode_graph_sizes: str | None = None,
     compact_decode_workspace: bool = False,
     trim_startup_scratch: bool = False,
+    startup_memory_report: bool = False,
 ) -> int:
     cfg = load_cluster_config(cfg_path)
     prof_name = profile or cfg["default_profile"]
@@ -169,6 +170,8 @@ def cmd_render(
         prof["compact_decode_workspace"] = True
     if trim_startup_scratch:
         prof["trim_startup_scratch"] = True
+    if startup_memory_report:
+        prof["startup_memory_report"] = True
     if route_stats:
         prof["route_stats"] = True
     if spec_tokens is not None:
@@ -341,6 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--decode-graph-sizes", help="Comma-separated EXL3 graph capture request counts")
     p_ren.add_argument("--compact-decode-workspace", action="store_true", help="Bound eager decode scratch by profile rows")
     p_ren.add_argument("--trim-startup-scratch", action="store_true", help="Clear cached MoE scratch before KV allocation")
+    p_ren.add_argument("--startup-memory-report", action="store_true", help="Log per-rank allocator and named storage at startup")
     p_ren.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_eval = sub.add_parser("eval", help="Run quality, tool-calling, determinism, and KL gate against an endpoint")
@@ -389,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
                 route_stats=args.route_stats, spec_tokens=args.spec_tokens,
                 max_num_seqs=args.max_num_seqs, decode_graph_sizes=args.decode_graph_sizes,
                 compact_decode_workspace=args.compact_decode_workspace,
-                trim_startup_scratch=args.trim_startup_scratch,
+                trim_startup_scratch=args.trim_startup_scratch, startup_memory_report=args.startup_memory_report,
             )
         except ValueError as exc:
             parser.error(str(exc))

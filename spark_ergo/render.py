@@ -284,6 +284,8 @@ def render_rank_command(
         ))
     if prof.get("trim_startup_scratch"):
         env["SPARK_ERGO_TRIM_STARTUP_SCRATCH"] = "1"
+    if prof.get("startup_memory_report"):
+        env["SPARK_ERGO_STARTUP_MEMORY_REPORT"] = "1"
     if prof.get("host_embedding"):
         if engine != "vllm-tilelang-exl3" or not single_host:
             raise ValueError("Host embedding requires single-host EXL3 vLLM")

@@ -297,3 +297,35 @@ quality, TTFT and C1/C2 throughput to the corresponding control.
   mixed-K scratch after profiling and before KV allocation. Measure
   allocator reserved/allocated and free bytes across the boundary.
   Do not count page-cache or freed CPU staging as VRAM savings.
+
+### Startup memory attribution
+
+Enable `startup_memory_report: true`, `render --startup-memory-report`,
+or `SPARK_ERGO_STARTUP_MEMORY_REPORT=1`. The plugin wraps the image
+worker's load, KV initialization and warm-up methods. For extensible KV
+it also reports the final commit, since initialization can reserve the
+layout before physical blocks are committed. The JSON lines tagged
+`[spark-ergo] startup_memory` include rank, CUDA free and total bytes,
+Torch allocated/reserved and peaks, the runner's weight total, and the
+15 largest named device-storage groups. Target/drafter aliases and
+views are counted once. Mapped input weights appear in the host section.
+Unregistered module scratch, known runner buffers and current-thread
+eager caches are included when visible. CUDA graph-private scratch,
+external allocator segments, and library allocations can be absent
+from named storage even when they affect Torch totals or driver usage.
+An OOM during warm-up attempts an `after_warmup_failed` report before
+propagating the original exception.
+
+For a first measured comparison:
+
+```bash
+./bin/spark-ergo render --profile tp4-pcie-exl3-250-full \
+  --max-num-seqs 2 --decode-graph-sizes 1,2 --startup-memory-report \
+  --bind-host 127.0.0.1 --restart-policy no
+docker logs spark-ergo-pcie 2>&1 | rg 'startup_memory|kv cache group sizes|GPU KV cache size'
+```
+
+Record the control and each variant separately. Reuse the same image,
+profile, prompt fixture and capture settings when isolating a change.
+`UNVERIFIED(sm_120)` Confirm that each rank emits all phases on a
+successful launch and a failure report if warm-up still OOMs.

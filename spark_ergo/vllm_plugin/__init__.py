@@ -99,6 +99,7 @@ def register() -> None:
     from spark_ergo.vllm_plugin.ergoq_loader import register_ergo_exl3_quant
     from spark_ergo.vllm_plugin.prefill_profiler import install_prefill_profiler
     from spark_ergo.vllm_plugin.sparknet_comm import install_sparknet_communicator_patch
+    from spark_ergo.vllm_plugin.startup_memory_report import install_startup_memory_report
     from spark_ergo.vllm_plugin.startup_tuning import install_startup_tuning
     from spark_ergo.vllm_plugin.triton_attn_sm121 import install_sm121_triton_attn_patch
 
@@ -111,6 +112,7 @@ def register() -> None:
     _install_nccl_high_priority_patch()
     _install_kv_alloc_cache_flush_patch()
     install_startup_tuning()
+    install_startup_memory_report()
     install_prefill_profiler()
 
     from vllm.config import LoadConfig
