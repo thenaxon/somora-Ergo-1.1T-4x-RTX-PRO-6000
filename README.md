@@ -4,6 +4,8 @@
 
 **Release v1.0 (2026-12-09)**
 
+> **Upstream base:** this release forks [spark-ergo](https://github.com/mjjjjaazing/spark-ergo) at `f207fcb` (2026-12-07). Later upstream commits (`436d4fc` SM121 decode turbo, `afe448a` 512K hybrid KV, `73cb08f` DSpark prefix-cache fix) are not integrated yet; all numbers here apply to this release. A rebase is planned for v1.1.
+
 This recipe serves Amazon Ergo 1.1T on four RTX PRO 6000 Blackwell cards in one x86-64 Linux host. It pairs Mia's 2.50 bpw EXL3 target weights with HawkBearPig's 4-bit DSpark draft and serves them through vLLM's OpenAI-compatible API. The release profile configures 500,000 total tokens per request and eight sequence slots, with successful single-request retrieval measured at a 481,556-token prompt.
 
 ## Hardware and OS
