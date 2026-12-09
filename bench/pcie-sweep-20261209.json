@@ -1,0 +1,154 @@
+{
+  "commit": "897ff6b",
+  "hardware": "4x RTX PRO 6000 Blackwell",
+  "startup_mib_per_rank_at_2_seqs_512": {
+    "capped": 94404,
+    "uncapped": 94880
+  },
+  "rope_rows_per_table": 500008,
+  "prompt_tokens": [
+    247597,
+    481556
+  ],
+  "successful_sweep": [
+    {
+      "max_num_seqs": 2,
+      "chunk_tokens": 512,
+      "loaded_mib_per_rank": 94674,
+      "ttft_seconds": [
+        219,
+        510
+      ]
+    },
+    {
+      "max_num_seqs": 2,
+      "chunk_tokens": 1024,
+      "loaded_mib_per_rank": 94962,
+      "ttft_seconds": [
+        195,
+        467
+      ]
+    },
+    {
+      "max_num_seqs": 4,
+      "chunk_tokens": 512,
+      "loaded_mib_per_rank": 94872,
+      "ttft_seconds": [
+        null,
+        520
+      ]
+    },
+    {
+      "max_num_seqs": 4,
+      "chunk_tokens": 1024,
+      "loaded_mib_per_rank": 95218,
+      "ttft_seconds": [
+        188,
+        457
+      ]
+    },
+    {
+      "max_num_seqs": 8,
+      "chunk_tokens": 512,
+      "loaded_mib_per_rank": 95168,
+      "ttft_seconds": [
+        null,
+        520
+      ]
+    },
+    {
+      "max_num_seqs": 8,
+      "chunk_tokens": 1024,
+      "loaded_mib_per_rank": 95420,
+      "ttft_seconds": [
+        197,
+        469
+      ]
+    }
+  ],
+  "quality_gate_passed": 6,
+  "quality_gate_total": 6,
+  "ooms_in_successful_sweep": 0,
+  "approximate_ttft_points": [
+    {
+      "max_num_seqs": 4,
+      "chunk_tokens": 512,
+      "prompt_tokens": 481556
+    },
+    {
+      "max_num_seqs": 8,
+      "chunk_tokens": 512,
+      "prompt_tokens": 481556
+    }
+  ],
+  "heat_soaked_decode": {
+    "temperature_c_approx": 92,
+    "slowdown_pct_approx": [
+      5,
+      10
+    ]
+  },
+  "prefill_tok_s_approx": {
+    "2_seqs_chunk_1024": 1690,
+    "8_seqs_chunk_1024_8k_prompt": 1760
+  },
+  "decode_repeats_at_8_seqs_chunk_1024_tok_s": {
+    "k7": {
+      "c1": [
+        165,
+        157,
+        154
+      ],
+      "c2": [
+        177,
+        219,
+        203
+      ],
+      "c4": [
+        289,
+        289,
+        286
+      ],
+      "c8": [
+        405,
+        330,
+        348
+      ],
+      "code_8000_tokens": [
+        105,
+        119,
+        90
+      ]
+    },
+    "k5": {
+      "c1": [
+        134,
+        128,
+        129
+      ],
+      "c4": [
+        328,
+        336,
+        337
+      ],
+      "c8": [
+        316,
+        300,
+        385
+      ]
+    }
+  },
+  "failed_startup": {
+    "max_num_seqs": 8,
+    "chunk_tokens": 2048,
+    "required_kv_gib_per_rank": 4.21,
+    "available_kv_gib_per_rank": 4.16
+  },
+  "kind": "sweep",
+  "date": "2026-12-09",
+  "profile": "tp4-pcie-exl3-250-500k",
+  "route": "Direct vLLM",
+  "source": "docs/pcie-port.md#recommended-500k-profile",
+  "command": "./bin/spark-ergo render --profile tp4-pcie-exl3-250-full-rope-trial --max-num-seqs 8 --decode-graph-sizes 1,2,4,8 --max-num-batched-tokens 1024 --moe-chunk-tokens 1024 --bind-host 127.0.0.1 --restart-policy no",
+  "command_note": "Recorded render settings for the 8-slot 1024-token sweep. The validated point became the tp4-pcie-exl3-250-500k profile. Benchmark client commands were unavailable."
+}

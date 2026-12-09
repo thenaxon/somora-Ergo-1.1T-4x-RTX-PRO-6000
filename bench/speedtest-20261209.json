@@ -1,0 +1,168 @@
+{
+  "kind": "speedtest",
+  "date": "2026-12-09",
+  "route": "LiteLLM",
+  "profile": "ergo-500k",
+  "hardware": "4× RTX PRO 6000 Blackwell Max-Q",
+  "command": "python3 speedtest.py speedtest-20261209.json",
+  "command_note": "Invocation reconstructed from the supplied result and runner. Endpoint and credentials omitted.",
+  "commit": null,
+  "rows": [
+    {
+      "variante": "code, denken an",
+      "parallel": 1,
+      "laeufe": 3,
+      "tok_s_je_anfrage": 121.3,
+      "tok_s_gesamt": 118.5,
+      "ttft_s": 0.7,
+      "ausgabe_tokens": 3726,
+      "eingabe_tokens": 81,
+      "spread_je_anfrage": [
+        121.8,
+        121.3,
+        115.8
+      ]
+    },
+    {
+      "variante": "html, denken an",
+      "parallel": 1,
+      "laeufe": 3,
+      "tok_s_je_anfrage": 95.6,
+      "tok_s_gesamt": 94.1,
+      "ttft_s": 0.69,
+      "ausgabe_tokens": 4000,
+      "eingabe_tokens": 81,
+      "spread_je_anfrage": [
+        97.7,
+        95.6,
+        89.1
+      ]
+    },
+    {
+      "variante": "prosa, denken an",
+      "parallel": 1,
+      "laeufe": 3,
+      "tok_s_je_anfrage": 70.4,
+      "tok_s_gesamt": 69.6,
+      "ttft_s": 0.67,
+      "ausgabe_tokens": 4000,
+      "eingabe_tokens": 76,
+      "spread_je_anfrage": [
+        67.7,
+        70.4,
+        74.3
+      ]
+    },
+    {
+      "variante": "code, denken aus",
+      "parallel": 1,
+      "laeufe": 3,
+      "tok_s_je_anfrage": 178.7,
+      "tok_s_gesamt": 163.9,
+      "ttft_s": 0.71,
+      "ausgabe_tokens": 1376,
+      "eingabe_tokens": 82,
+      "spread_je_anfrage": [
+        178.9,
+        95.6,
+        178.7
+      ]
+    },
+    {
+      "variante": "prosa, denken aus",
+      "parallel": 1,
+      "laeufe": 3,
+      "tok_s_je_anfrage": 74.0,
+      "tok_s_gesamt": 72.1,
+      "ttft_s": 0.67,
+      "ausgabe_tokens": 1973,
+      "eingabe_tokens": 77,
+      "spread_je_anfrage": [
+        77.5,
+        74.0,
+        71.6
+      ]
+    },
+    {
+      "variante": "code, denken aus",
+      "parallel": 2,
+      "laeufe": 2,
+      "tok_s_je_anfrage": 124.0,
+      "tok_s_gesamt": 228.8,
+      "ttft_s": 0.64,
+      "ausgabe_tokens": 1704.5,
+      "eingabe_tokens": 82,
+      "spread_je_anfrage": [
+        121.7,
+        126.3
+      ]
+    },
+    {
+      "variante": "code, denken aus",
+      "parallel": 4,
+      "laeufe": 2,
+      "tok_s_je_anfrage": 93.5,
+      "tok_s_gesamt": 306.4,
+      "ttft_s": 0.63,
+      "ausgabe_tokens": 1518.1,
+      "eingabe_tokens": 82,
+      "spread_je_anfrage": [
+        94.0,
+        93.1
+      ]
+    },
+    {
+      "variante": "code, denken aus",
+      "parallel": 8,
+      "laeufe": 2,
+      "tok_s_je_anfrage": 66.5,
+      "tok_s_gesamt": 415.2,
+      "ttft_s": 1.11,
+      "ausgabe_tokens": 1463.5,
+      "eingabe_tokens": 82,
+      "spread_je_anfrage": [
+        66.3,
+        66.7
+      ]
+    },
+    {
+      "variante": "langer Prompt ~8k",
+      "parallel": 1,
+      "laeufe": 1,
+      "tok_s_je_anfrage": 115.5,
+      "tok_s_gesamt": 6.0,
+      "ttft_s": 5.18,
+      "ausgabe_tokens": 33,
+      "eingabe_tokens": 8881,
+      "spread_je_anfrage": [
+        115.5
+      ]
+    },
+    {
+      "variante": "langer Prompt ~32k",
+      "parallel": 1,
+      "laeufe": 1,
+      "tok_s_je_anfrage": 129.6,
+      "tok_s_gesamt": 0.6,
+      "ttft_s": 21.44,
+      "ausgabe_tokens": 14,
+      "eingabe_tokens": 36062,
+      "spread_je_anfrage": [
+        129.6
+      ]
+    },
+    {
+      "variante": "langer Prompt ~128k",
+      "parallel": 1,
+      "laeufe": 1,
+      "tok_s_je_anfrage": 117.6,
+      "tok_s_gesamt": 0.3,
+      "ttft_s": 98.64,
+      "ausgabe_tokens": 27,
+      "eingabe_tokens": 147432,
+      "spread_je_anfrage": [
+        117.6
+      ]
+    }
+  ]
+}
