@@ -40,6 +40,9 @@ class ProfileBudget:
     unpadded_kv_floor_gib_per_rank: float | None = None
     fits_context: bool | None = None
     gpu_capacity_gib_per_rank: float | None = None
+    startup_reference_mib_per_rank: float | None = None
+    rope_cache_bytes_per_rank: int | None = None
+    rope_cache_savings_bytes_per_rank: int | None = None
     host_ram_gib: float | None = None
     host_container_limit_gib: float | None = None
     estimated_load_host_ram_gib: float | None = None
@@ -168,13 +171,45 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
                          else resident_total_gib / tp)
 
     drafter_gib = float(drafter["checkpoint_gib"])
-    drafter_per_rank = drafter_gib if drafter.get("replicated_across_tp") else drafter_gib / tp
-
-    if not prof.get("speculative_decoding", True):
-        drafter_per_rank = 0.0
+    reference_drafter = drafter_gib if drafter.get("replicated_across_tp") else drafter_gib / tp
+    if "draft_weight_payload_bytes_per_rank" in prof:
+        reference_drafter = prof["draft_weight_payload_bytes_per_rank"] / GIB
+    speculative = prof.get("speculative_decoding", True)
+    drafter_per_rank = reference_drafter if speculative else 0.0
 
     kv_pool = float(prof["kv_pool_gib_per_rank"])
-    overhead = float(prof["runtime_overhead_gib_per_rank"])
+    startup_reference = prof.get("startup_memory_reference")
+    rope_bytes = rope_saving = None
+    if startup_reference:
+        # Keep the measured host-embedding startup as the driver-memory
+        # baseline. This is not a prediction of post-start request peaks.
+        from spark_ergo.vllm_plugin.rope_cache import rope_margin
+
+        draft_arch = cfg["dspark_architecture"]
+        spec_tokens = prof.get("num_speculative_tokens", 4) if speculative else 0
+        # This recipe uses DSpark anchor sampling and one prefill lookahead.
+        margin = rope_margin(lookahead=spec_tokens, prefill_lookahead=int(speculative),
+                             verify_rows=spec_tokens + 1)
+        rope_shapes = ((arch["max_position_embeddings"], arch["head_dim"]),)
+        if speculative:
+            rope_shapes += ((draft_arch["max_position_embeddings"], draft_arch["head_dim"]),)
+        rope_full_bytes = sum(rows * width * 4 for rows, width in rope_shapes)
+        enabled = prof.get("rope_cache_cap", prof.get("environment", {}).get("SPARK_ERGO_ROPE_CACHE_CAP") == "1")
+        rope_bytes = (
+            sum(min(rows, prof["max_model_len"] + margin) * width * 4 for rows, width in rope_shapes)
+            if enabled else rope_full_bytes
+        )
+        rope_saving = rope_full_bytes - rope_bytes
+        reference_used = startup_reference["driver_used_mib_per_rank"] / 1024
+        overhead = (
+            reference_used - resident_per_rank - reference_drafter
+            - startup_reference["kv_pool_gib_per_rank"] - rope_saving / GIB
+        )
+        if not speculative:
+            # The measured run included the draft RoPE table separately from draft weights.
+            overhead -= draft_arch["max_position_embeddings"] * draft_arch["head_dim"] * 4 / GIB
+    else:
+        overhead = float(prof["runtime_overhead_gib_per_rank"])
     container_limit = float(host["container_memory_gib"] if single_host
                             else prof.get("container_memory_gib", host["container_memory_gib"]))
     gpu_capacity = float(host["gpu_memory_gib_per_rank"]) if single_host else None
@@ -260,6 +295,9 @@ def compute_profile_budget(cfg: dict[str, Any], profile_name: str) -> ProfileBud
         unpadded_kv_floor_gib_per_rank=unpadded_floor,
         fits_context=kv_pool >= minimum_kv if minimum_kv is not None else None,
         gpu_capacity_gib_per_rank=gpu_capacity,
+        startup_reference_mib_per_rank=startup_reference["driver_used_mib_per_rank"] if startup_reference else None,
+        rope_cache_bytes_per_rank=rope_bytes,
+        rope_cache_savings_bytes_per_rank=rope_saving,
         host_ram_gib=float(host["system_memory_gib"]) if single_host else None,
         host_container_limit_gib=container_limit if single_host else None,
         estimated_load_host_ram_gib=float(host["load_host_ram_gib"]) if single_host else None,

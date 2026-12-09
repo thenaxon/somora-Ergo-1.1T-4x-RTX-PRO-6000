@@ -284,6 +284,10 @@ def render_rank_command(
         ))
     if prof.get("trim_startup_scratch"):
         env["SPARK_ERGO_TRIM_STARTUP_SCRATCH"] = "1"
+    if "rope_cache_cap" in prof:
+        if prof["rope_cache_cap"] and (engine != "vllm-tilelang-exl3" or not single_host):
+            raise ValueError("RoPE cache cap requires single-host EXL3 vLLM")
+        env["SPARK_ERGO_ROPE_CACHE_CAP"] = "1" if prof["rope_cache_cap"] else "0"
     if prof.get("startup_memory_report"):
         env["SPARK_ERGO_STARTUP_MEMORY_REPORT"] = "1"
     if prof.get("host_embedding"):
@@ -339,10 +343,13 @@ def render_rank_command(
         env["SPARK_ERGO_FAST_LOADER"] = "1"
         env["SPARK_ERGO_EMBED_BF16"] = "1"
         env["SPARK_ERGO_EXL3_MGEMM_MAX_SLOTS"] = "1024"
-        env.setdefault(
-            "SPARK_ERGO_TP_MOE_CHUNK_TOKENS",
-            str(prof.get("max_num_batched_tokens", 1024)),
-        )
+        if "tp_moe_chunk_tokens" in prof:
+            env["SPARK_ERGO_TP_MOE_CHUNK_TOKENS"] = str(prof["tp_moe_chunk_tokens"])
+        else:
+            env.setdefault(
+                "SPARK_ERGO_TP_MOE_CHUNK_TOKENS",
+                str(prof.get("max_num_batched_tokens", 1024)),
+            )
         # A profile opts in after qualifying the fused path on its serving stack.
         env.setdefault("SPARK_ERGO_TP_MOE_FUSED_MAX_TOKENS", "0")
     if profile_name in EXL3_RING_PROFILES:

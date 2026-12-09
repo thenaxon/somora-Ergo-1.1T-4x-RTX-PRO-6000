@@ -98,6 +98,12 @@ def cmd_budget(cfg_path: Path, profile: str | None, as_json: bool) -> int:
                 f"estimated host load RAM {b.estimated_load_host_ram_gib:g} GiB, "
                 f"container RAM cap {b.host_container_limit_gib:g}/{b.host_ram_gib:g} GiB"
             )
+            if b.startup_reference_mib_per_rank is not None:
+                print(
+                    f"  Startup estimate from a {b.startup_reference_mib_per_rank:g} MiB/card driver reference, "
+                    f"RoPE {b.rope_cache_bytes_per_rank / 1024**2:.2f} MiB/card "
+                    f"(saves {b.rope_cache_savings_bytes_per_rank / 1024**2:.2f} MiB)"
+                )
             if b.minimum_kv_gib_per_rank is not None:
                 print(
                     f"  KV pool {b.kv_pool_gib_per_rank:.2f} GiB/card, "
@@ -149,10 +155,23 @@ def cmd_render(
     compact_decode_workspace: bool = False,
     trim_startup_scratch: bool = False,
     startup_memory_report: bool = False,
+    rope_cache_cap: bool | None = None,
+    max_num_batched_tokens: int | None = None,
+    moe_chunk_tokens: int | None = None,
 ) -> int:
     cfg = load_cluster_config(cfg_path)
     prof_name = profile or cfg["default_profile"]
     prof = cfg["profiles"][prof_name]
+    for field, value, flag in (
+        ("max_num_batched_tokens", max_num_batched_tokens, "--max-num-batched-tokens"),
+        ("tp_moe_chunk_tokens", moe_chunk_tokens, "--moe-chunk-tokens"),
+    ):
+        if value is not None:
+            if prof.get("engine") != "vllm-tilelang-exl3" or value < 1:
+                raise ValueError(f"{flag} needs a positive integer and an EXL3 vLLM profile")
+            prof[field] = value
+    if rope_cache_cap is not None:
+        prof["rope_cache_cap"] = rope_cache_cap
     if max_num_seqs is not None:
         if max_num_seqs < 1:
             raise ValueError("--max-num-seqs must be a positive integer")
@@ -345,6 +364,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--compact-decode-workspace", action="store_true", help="Bound eager decode scratch by profile rows")
     p_ren.add_argument("--trim-startup-scratch", action="store_true", help="Clear cached MoE scratch before KV allocation")
     p_ren.add_argument("--startup-memory-report", action="store_true", help="Log per-rank allocator and named storage at startup")
+    p_ren.add_argument("--rope-cache-cap", action=argparse.BooleanOptionalAction, default=None,
+                       help="Cap Ergo and DSpark rotary storage to context plus lookahead")
+    p_ren.add_argument("--max-num-batched-tokens", type=int, help="Override the EXL3 scheduler token budget")
+    p_ren.add_argument("--moe-chunk-tokens", type=int, help="Override the EXL3 MoE chunk size")
     p_ren.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_eval = sub.add_parser("eval", help="Run quality, tool-calling, determinism, and KL gate against an endpoint")
@@ -394,6 +417,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_num_seqs=args.max_num_seqs, decode_graph_sizes=args.decode_graph_sizes,
                 compact_decode_workspace=args.compact_decode_workspace,
                 trim_startup_scratch=args.trim_startup_scratch, startup_memory_report=args.startup_memory_report,
+                rope_cache_cap=args.rope_cache_cap, max_num_batched_tokens=args.max_num_batched_tokens,
+                moe_chunk_tokens=args.moe_chunk_tokens,
             )
         except ValueError as exc:
             parser.error(str(exc))

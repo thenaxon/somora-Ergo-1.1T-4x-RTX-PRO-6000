@@ -67,6 +67,30 @@ def named_storage_groups(models, runtime, device, tensor_type):
     return dict(device_bytes), dict(host_bytes)
 
 
+
+def rotary_table_report(models, device):
+    from spark_ergo.vllm_plugin.rope_cache import rope_buffers
+
+    tables = []
+    seen = set()
+    for label, model in models.items():
+        if model is not None:
+            for name, cache in rope_buffers(model):
+                if cache.device != device:
+                    continue
+                storage = cache.untyped_storage()
+                key = storage.data_ptr()
+                if key not in seen:
+                    seen.add(key)
+                    tables.append({
+                        "name": f"{label}.{name}.cos_sin_cache",
+                        "rows": int(cache.shape[0]),
+                        "bytes": storage.nbytes(),
+                        "dtype": str(cache.dtype),
+                    })
+    return tables
+
+
 def _report(worker, phase):
     import torch
 
@@ -88,9 +112,9 @@ def _report(worker, phase):
         "eager_scratch.mixedk": getattr(kernels._TP_MOE_WORKSPACE, "buffers", None),
     })
     draft = worker.get_draft_model() if worker.vllm_config.speculative_config is not None else None
-    device_groups, host_groups = named_storage_groups(
-        {"target": worker.get_model(), "drafter": draft}, runtime, device, torch.Tensor
-    )
+    models = {"target": worker.get_model(), "drafter": draft}
+    device_groups, host_groups = named_storage_groups(models, runtime, device, torch.Tensor)
+    rotary_tables = rotary_table_report(models, device)
     free_bytes, total_bytes = torch.cuda.mem_get_info(device)
     weight_bytes = getattr(runner, "model_memory_usage", None)
     payload = {
@@ -109,6 +133,8 @@ def _report(worker, phase):
         "named_device_storage_bytes": sum(device_groups.values()),
         "top_device_groups": sorted(device_groups.items(), key=lambda item: (-item[1], item[0]))[:15],
         "mapped_host_groups": host_groups,
+        "rotary_tables": rotary_tables,
+        "rotary_total_bytes": sum(table["bytes"] for table in rotary_tables),
     }
     print(f"[spark-ergo] startup_memory {json.dumps(payload, separators=(',', ':'))}", flush=True)
 

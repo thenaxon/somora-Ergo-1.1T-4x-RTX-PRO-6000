@@ -329,3 +329,84 @@ Record the control and each variant separately. Reuse the same image,
 profile, prompt fixture and capture settings when isolating a change.
 `UNVERIFIED(sm_120)` Confirm that each rank emits all phases on a
 successful launch and a failure report if warm-up still OOMs.
+
+### Capped FP32 rotary storage trial
+
+`UNVERIFIED(sm_120)` Enable `rope_cache_cap: true`,
+`SPARK_ERGO_ROPE_CACHE_CAP=1`, or `render --rope-cache-cap`. Existing
+profiles keep their original cache allocation. Use
+`--no-rope-cache-cap` to render the uncapped control from the trial
+profile with identical settings.
+
+The opt-in wraps the image's Ergo and DFlash rotary factories during
+model load. Only the default RoPE table row count is changed. The
+checkpoint's positional limit and the image's FP32 cache, frequency
+calculation and target/draft rotary styles are preserved. The image
+scheduler bounds target verification and padded speculative query
+lengths by the model limit with room for sampled tokens. Target padding
+can reuse zero or previously valid positions, and dummy capture starts
+with zero positions. Long-context warm-up bounds its context plus
+query length. The DSpark kernel clamps model query positions to
+`max_model_len - 1` and forwards valid target context positions.
+Its separate sampler position can be one past a draft query and is
+used for sampling, not RoPE.
+
+The conservative allocation margin is the maximum of the image's
+KV lookahead, prefill lookahead and uniform verify-row count. With
+K=7 anchor-style DSpark those are 7, 1 and 8. Both tables therefore
+allocate **500,008** rows, within the original checkpoint limits.
+The position guard runs before the target forward, draft forward and
+draft context-KV path, which can otherwise bypass draft forward.
+On CUDA it uses a device-side assertion captured with the graph.
+An invalid index can abort the worker with a capped-RoPE error rather
+than silently clipping a position. Qualify boundary logits, prefix
+reuse, context-KV streaming, and graph replay, including padded mixed
+lengths and a long request with completion room.
+
+The startup-memory report prints each unique device RoPE table's rows,
+bytes and dtype per rank. Expect one target and one draft table of
+256,004,096 bytes each. The combined saving from the measured two 512 MiB
+tables is **561,733,632 bytes (535.71 MiB)** per card. This is a storage
+calculation, not an observed driver-memory delta.
+
+`tp4-pcie-exl3-250-full-rope-trial` combines compact KV, host embedding
+and the rotary cap, and enables the startup memory report. Its budget
+anchors to the measured host-embedding startup at **94,880 MiB/card**
+(two sequences, graph counts 1/2, 512-token chunks). Rank 0's matching
+Torch live allocation after warm-up was 98,236,619,776 bytes. The budget
+subtracts only the calculated rotary saving from the driver reference,
+giving **94,344.29 MiB/card (92.13 GiB)** as a same-settings startup
+estimate. The target and draft weight splits come from the header audit;
+the non-weight remainder includes allocator and runtime state. Neither
+the driver estimate nor the Torch startup observation bounds a loaded
+prefill peak or the additional graph cost of higher concurrency.
+
+The KV pool stays at 4.15625 GiB. With the current planner assumptions,
+512 scheduler tokens need an estimated 4,211.5 MiB including the null
+block. At 1024, the estimate rises to 4,243.5 MiB, leaving 12.5 MiB of
+KV admission margin. Those are single-request admission figures.
+They do not promise that two or more 500k requests can run together.
+
+Render the sweep from the checkout. Run one command at a time in a
+free GPU test window and start with two sequences at chunk 512:
+
+```bash
+for seqs in 2 4 8; do
+  case "$seqs" in
+    2) graphs=1,2 ;;
+    4) graphs=1,2,4 ;;
+    8) graphs=1,2,4,8 ;;
+  esac
+  for chunk in 512 1024; do
+    ./bin/spark-ergo render --profile tp4-pcie-exl3-250-full-rope-trial \
+      --max-num-seqs "$seqs" --decode-graph-sizes "$graphs" \
+      --max-num-batched-tokens "$chunk" --moe-chunk-tokens "$chunk" \
+      --bind-host 127.0.0.1 --restart-policy no
+  done
+done
+```
+
+The scheduler and MoE chunk flags are independent. If the wider pair
+OOMs, retain the scheduler setting and lower only the MoE chunk for
+the next isolated trial. Save phase reports, peaks under load, the
+quality gate and throughput/TTFT at the admitted concurrency.

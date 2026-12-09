@@ -80,6 +80,12 @@ def validate_cluster_config(cfg: dict[str, Any]) -> list[str]:
                 errors.append(f"Profile '{name}': {exc}")
         elif "decode_cudagraph_capture_request_sizes" in prof:
             errors.append(f"Profile '{name}': decode graph sizes require an EXL3 vLLM profile")
+        if "rope_cache_cap" in prof and type(prof["rope_cache_cap"]) is not bool:
+            errors.append(f"Profile '{name}': rope_cache_cap must be a boolean")
+        if prof.get("rope_cache_cap") and (
+            prof.get("engine") != "vllm-tilelang-exl3" or prof.get("transport") != SINGLE_HOST_TRANSPORT
+        ):
+            errors.append(f"Profile '{name}': rope_cache_cap requires single-host EXL3 vLLM")
         if "route_stats" in prof and type(prof["route_stats"]) is not bool:
             errors.append(f"Profile '{name}': route_stats must be a boolean")
         if prof.get("route_stats") and prof.get("engine") != "vllm-tilelang-exl3":
@@ -109,7 +115,17 @@ def validate_cluster_config(cfg: dict[str, Any]) -> list[str]:
                 value = host.get(key)
                 if type(value) not in (int, float) or not value > 0:
                     errors.append(prefix + f"pcie_host.{key} must be positive")
-            for key in ("resident_weights_gib_per_rank", "kv_pool_gib_per_rank", "runtime_overhead_gib_per_rank"):
+            required_budget = ["resident_weights_gib_per_rank", "kv_pool_gib_per_rank"]
+            if "startup_memory_reference" in prof:
+                ref = prof["startup_memory_reference"]
+                if not isinstance(ref, dict) or any(
+                    type(ref.get(key)) not in (int, float) or ref[key] <= 0
+                    for key in ("driver_used_mib_per_rank", "kv_pool_gib_per_rank")
+                ):
+                    errors.append(prefix + "startup_memory_reference requires positive driver MiB and KV GiB")
+            else:
+                required_budget.append("runtime_overhead_gib_per_rank")
+            for key in required_budget:
                 value = prof.get(key)
                 if type(value) not in (int, float) or not value > 0:
                     errors.append(prefix + f"{key} must be positive")
