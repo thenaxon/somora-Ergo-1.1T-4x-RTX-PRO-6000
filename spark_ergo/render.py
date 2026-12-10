@@ -155,6 +155,8 @@ def build_vllm_serve_args(
                 "--draft-kv-pool",
             ]
         )
+    if prof.get("prefix_cache_retention_interval") is not None:
+        args.extend(["--prefix-cache-retention-interval", str(prof["prefix_cache_retention_interval"])])
     if rank == 0:
         args.extend(["--host", bind_host, "--port", str(prof.get("port", 8000))])
     else:

@@ -346,6 +346,7 @@
       "speculative_decoding": true,
       "disable_hybrid_kv_cache_manager": false,
       "enable_prefix_caching": true,
+      "prefix_cache_retention_interval": 8192,
       "hybrid_kv_max_concurrent_batches": 2,
       "kv_pool_gib_per_rank": 4.15625,
       "kv_cache_memory_bytes": 4462739456,
@@ -356,6 +357,7 @@
       "environment": {
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
         "SPARK_ERGO_COMPACT_KV_GROUPS": "1",
+        "SPARK_ERGO_DSPARK_CACHE_BACKED_BLOCKS": "1",
         "SPARK_ERGO_PROMPT_LOGPROB_CHUNK_ROWS": "64",
         "SPARK_ERGO_TP_MOE_GROUPED_PREFILL": "1",
         "SPARK_ERGO_DECODE_MOE_SM121": "1",

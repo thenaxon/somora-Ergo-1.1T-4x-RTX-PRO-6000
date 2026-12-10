@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 
 
@@ -90,6 +91,38 @@ def _install_nccl_high_priority_patch() -> None:
     dist.new_group = _wrapped_new_group  # type: ignore[assignment]
 
 
+def _install_dspark_cache_backed_blocks_patch() -> None:
+    """Keep already backed DSpark blocks eligible for prefix reuse (upstream 73cb08f).
+
+    The dense sentinel bypasses the draft's sparse mask. The target's own
+    retention rules still apply. In a shared pool, draft and target blocks
+    compete for cache residency within the existing allocation.
+    """
+    if os.environ.get("SPARK_ERGO_DSPARK_CACHE_BACKED_BLOCKS", "0") != "1":
+        return
+    try:
+        from vllm.v1.core.single_type_kv_cache_manager import DFlashSlidingWindowManager
+
+        original = DFlashSlidingWindowManager.reachable_block_mask
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError(
+            "SPARK_ERGO_DSPARK_CACHE_BACKED_BLOCKS requires the vLLM DFlash reachable_block_mask hook"
+        ) from exc
+    if getattr(original, "_spark_ergo_cache_backed_patched", False):
+        return
+
+    def _cache_all_backed(cls, *args, **kwargs):
+        return None
+
+    _cache_all_backed._spark_ergo_cache_backed_patched = True  # type: ignore[attr-defined]
+    DFlashSlidingWindowManager.reachable_block_mask = classmethod(_cache_all_backed)  # type: ignore[method-assign]
+    print(
+        "[spark-ergo] SPARK_ERGO_DSPARK_CACHE_BACKED_BLOCKS=1: "
+        "DFlashSlidingWindowManager.reachable_block_mask -> cache all backed draft blocks",
+        flush=True,
+    )
+
+
 def register() -> None:
     """Entry point invoked by vLLM via `vllm.general_plugins`."""
     try:
@@ -115,6 +148,7 @@ def register() -> None:
     install_startup_tuning()
     install_rope_cache_cap()
     install_startup_memory_report()
+    _install_dspark_cache_backed_blocks_patch()
     install_prefill_profiler()
 
     from vllm.config import LoadConfig
