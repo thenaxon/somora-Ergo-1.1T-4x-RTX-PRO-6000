@@ -215,6 +215,7 @@
     },
     "tp4-pcie-exl3-250-full": {
       "phase": "full-context",
+      "expected_over_budget": true,
       "engine": "vllm-tilelang-exl3",
       "transport": "single-host-pcie",
       "tp_size": 4,
@@ -248,6 +249,7 @@
     },
     "tp4-pcie-exl3-250-full-host-embed": {
       "phase": "host-embedding-trial",
+      "expected_over_budget": true,
       "host_embedding": true,
       "engine": "vllm-tilelang-exl3",
       "transport": "single-host-pcie",

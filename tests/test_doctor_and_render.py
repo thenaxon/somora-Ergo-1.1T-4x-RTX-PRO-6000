@@ -396,8 +396,19 @@ class TestDoctorAndRender(unittest.TestCase):
     def test_default_profile_is_recommended_exl3_250(self) -> None:
         self.assertEqual(self.cfg["default_profile"], "tp4-ring-exl3-250")
 
+    def test_validate_fails_unmarked_over_budget_profile(self) -> None:
+        from spark_ergo.cli import cmd_validate
+        cfg = json.loads((REPO_ROOT / "config" / "cluster.json").read_text())
+        for name in ("tp4-pcie-exl3-250-full", "tp4-pcie-exl3-250-full-host-embed"):
+            self.assertTrue(cfg["profiles"][name]["expected_over_budget"])
+        cfg["profiles"]["tp4-pcie-exl3-250-full"].pop("expected_over_budget")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cluster.json"
+            path.write_text(json.dumps(cfg))
+            self.assertEqual(cmd_validate(path), 1)
+
     def test_cli_subcommand_exit_codes(self) -> None:
-        self.assertEqual(cli_main(["validate"]), 1)
+        self.assertEqual(cli_main(["validate"]), 0)
         self.assertEqual(cli_main(["budget", "--profile", "tp4-ring-exl3-250"]), 0)
         self.assertEqual(cli_main(["doctor", "--nodes", str(REPO_ROOT / "config" / "nodes.example.json")]), 0)
         self.assertEqual(cli_main(["render", "--nodes", str(REPO_ROOT / "config" / "nodes.example.json"), "--json"]), 0)

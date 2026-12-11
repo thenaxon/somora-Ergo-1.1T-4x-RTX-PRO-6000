@@ -45,8 +45,9 @@ def cmd_validate(cfg_path: Path) -> int:
     all_ok = True
     for name in cfg["profiles"]:
         b = compute_profile_budget(cfg, name)
-        status = "OK" if b.fits_container_limit else "OVER"
-        if not b.fits_container_limit:
+        expected_over = bool(cfg["profiles"][name].get("expected_over_budget"))
+        status = "OK" if b.fits_container_limit else ("OVER, expected" if expected_over else "OVER")
+        if not b.fits_container_limit and not expected_over:
             all_ok = False
         if b.gpu_capacity_gib_per_rank is not None:
             print(
