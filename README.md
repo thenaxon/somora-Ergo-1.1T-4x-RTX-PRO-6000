@@ -2,11 +2,21 @@
 
 ![Amazon Ergo 1.1T on 4× RTX PRO 6000 — 500k context, one box](.github/image.webp)
 
-**Release v1.0 (2026-12-09)**
+**Release v1.1**
 
-> **Upstream base:** this release forks [spark-ergo](https://github.com/mjjjjaazing/spark-ergo) at `f207fcb` (2026-12-07). Later upstream commits (`436d4fc` SM121 decode turbo, `afe448a` 512K hybrid KV, `73cb08f` DSpark prefix-cache fix) are not integrated yet; all numbers here apply to this release. A rebase is planned for v1.1.
+This recipe serves Amazon Ergo 1.1T on four RTX PRO 6000 Blackwell cards in one x86-64 Linux host. It pairs Mia's 2.50 bpw EXL3 target weights with HawkBearPig's 4-bit DSpark draft through vLLM's OpenAI-compatible API. The release profile configures 500,000 total tokens per request and eight sequence slots. The v1.1 qualification retrieved the exact needles at 250,000 and 480,000 prompt tokens.
 
-This recipe serves Amazon Ergo 1.1T on four RTX PRO 6000 Blackwell cards in one x86-64 Linux host. It pairs Mia's 2.50 bpw EXL3 target weights with HawkBearPig's 4-bit DSpark draft and serves them through vLLM's OpenAI-compatible API. The release profile configures 500,000 total tokens per request and eight sequence slots, with successful single-request retrieval measured at a 481,556-token prompt.
+v1.1 backports Mike Hjazeen's [DSpark prefix-cache fix](https://github.com/mjjjjaazing/spark-ergo/commit/73cb08f) from spark-ergo to this fork's shared PCIe KV pool. The base remains spark-ergo `f207fcb`. The new profile enables 8,192-token prefix retention and cache-backed draft blocks with the released decode RS threshold of 16.
+
+| PCIe qualification | v1.0 | v1.1 recipe |
+| --- | ---: | ---: |
+| First-probe cache hits after cold 40,960 and 106,496-token requests | 0% | 85.66% at both lengths |
+| First-probe latency | ~17.0 s | ~2.57 s |
+| Fixed-history 250k decode, two captures per arm | 142.86 tok/s | 142.61 tok/s |
+| Fixed-history 250k accepted draft tokens per step | 5.119 | 5.119 |
+| Task quality, deterministic replay | 6/6, zero differences | 6/6, zero differences |
+
+The 480k pressure probe had zero prefix hits on both recipes. The fixed-history decode control matched output hashes across all four captures. See the [changelog](CHANGELOG.md). Historical performance charts below are v1.0 measurements.
 
 ## Hardware and OS
 
@@ -23,7 +33,7 @@ Sign in with `hf auth login` and accept the Amazon Ergo weight license on Huggin
 MODEL_ROOT="$HOME/models" ./start.sh
 ```
 
-To persist overrides, copy `.env.example` to `.env` and edit it before starting. The launcher downloads the pinned packs and the missing SentencePiece file, builds the serving image, prepares four shards inside that image, and starts the measured PCIe profile. It waits for readiness and runs the six-task quality gate.
+To persist overrides, copy `.env.example` to `.env` and edit it before starting. The launcher downloads the pinned packs and the missing SentencePiece file, builds the serving image, prepares four shards inside that image, and starts `tp4-pcie-exl3-250-500k-v11`. Set `PROFILE=tp4-pcie-exl3-250-500k` to select the v1.0 profile. It waits for readiness and runs the six-task quality gate.
 
 First start including build and sharding took about 75 minutes on our test host with the packs already staged. Later starts reuse the weights, image, and shards under the same model root and image tag. [Live launcher test](docs/pcie-port.md#release-launcher-qualification)
 
@@ -148,7 +158,8 @@ Export a variable or set it in `.env` beside `start.sh`. Exported values take pr
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MODEL_ROOT` | `/models` | Checkpoints, TP4 shards and launcher state |
-| `IMAGE` | `spark-ergo-sm120:dev` | Local serving image tag |
+| `IMAGE` | `spark-ergo-sm120:v1.1` | Local serving image tag |
+| `PROFILE` | `tp4-pcie-exl3-250-500k-v11` | PCIe release profile. The v1.0 profile is `tp4-pcie-exl3-250-500k` |
 | `BASE_IMAGE` | `docker.io/vllm/vllm-openai:amazon-fmr-ergo` | Base image for the build |
 | `CUDA_ARCH` | `sm_120a` | CUDA code generation target |
 | `TORCH_ARCH` | `12.0a` | PyTorch extension build architecture |

@@ -29,12 +29,29 @@ class ReleaseLauncherTests(unittest.TestCase):
 
     def test_matches_measured_command_and_release_alias(self):
         measured = json.loads(FIXTURE.read_text())
+        old_profile = "tp4-pcie-exl3-250-500k"
+        old_image = "spark-ergo-sm120:dev"
         self.assertEqual(
-            self.rendered_command(self.dry_run(ROOT, SERVED_MODEL_NAME="amazon-ergo-tp4-pcie-exl3-250-500k")),
+            self.rendered_command(self.dry_run(
+                ROOT, PROFILE=old_profile, IMAGE=old_image, SERVED_MODEL_NAME=f"amazon-ergo-{old_profile}",
+            )),
             measured,
         )
         measured[measured.index("--served-model-name") + 1] = "amazon-ergo"
-        self.assertEqual(self.rendered_command(self.dry_run(ROOT)), measured)
+        self.assertEqual(
+            self.rendered_command(self.dry_run(ROOT, PROFILE=old_profile, IMAGE=old_image)),
+            measured,
+        )
+
+    def test_default_profile_enables_the_prefix_backport_at_rs16(self):
+        command = self.rendered_command(self.dry_run(ROOT))
+        self.assertIn("SPARK_ERGO_PROFILE=tp4-pcie-exl3-250-500k-v11", command)
+        self.assertIn("spark-ergo-sm120:v1.1", command)
+        self.assertIn("SPARK_ERGO_DECODE_RS_MIN_TOKENS=16", command)
+        self.assertIn("SPARK_ERGO_DSPARK_CACHE_BACKED_BLOCKS=1", command)
+        self.assertEqual(command[command.index("--prefix-cache-retention-interval") + 1], "8192")
+        compilation = json.loads(command[command.index("--compilation-config") + 1])
+        self.assertEqual(compilation["decode_cudagraph_capture_request_sizes"], [1, 2, 4, 8])
 
     def test_dry_run_uses_dotenv_without_executing_it_or_writing_files(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -2,7 +2,8 @@
 # Sourced by the PCIe launchers. Exported values take precedence over .env.
 declare -A recipe_defaults=(
     [MODEL_ROOT]=/models
-    [IMAGE]=spark-ergo-sm120:dev
+    [IMAGE]=spark-ergo-sm120:v1.1
+    [PROFILE]=tp4-pcie-exl3-250-500k-v11
     [BASE_IMAGE]=docker.io/vllm/vllm-openai:amazon-fmr-ergo
     [CUDA_ARCH]=sm_120a
     [TORCH_ARCH]=12.0a
@@ -50,7 +51,10 @@ for key in "${!recipe_defaults[@]}"; do
 done
 : "${MOE_CHUNK_TOKENS:=$CHUNK_TOKENS}"
 
-profile=tp4-pcie-exl3-250-500k
+case "$PROFILE" in
+    tp4-pcie-exl3-250-500k|tp4-pcie-exl3-250-500k-v11) profile=$PROFILE ;;
+    *) fail "Unknown release PROFILE: $PROFILE" ;;
+esac
 container=spark-ergo-pcie
 state=$MODEL_ROOT/.spark-ergo-release
 target_rel=Ergo-1.1T-EXL3-4x-DGX-Sparks
