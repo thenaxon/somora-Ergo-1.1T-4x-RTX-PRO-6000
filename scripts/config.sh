@@ -2,6 +2,9 @@
 # Sourced by the PCIe launchers. Exported values take precedence over .env.
 declare -A recipe_defaults=(
     [MODEL_ROOT]=/models
+    [TARGET_DIR]=''
+    [DRAFT_DIR]=''
+    [SHARDS_DIR]=''
     [IMAGE]=spark-ergo-sm120:v1.1
     [PROFILE]=tp4-pcie-exl3-250-500k-v11
     [BASE_IMAGE]=docker.io/vllm/vllm-openai:amazon-fmr-ergo
@@ -61,10 +64,17 @@ target_rel=Ergo-1.1T-EXL3-4x-DGX-Sparks
 draft_rel=Ergo-dspark-EXL3-4bit
 shards_rel=ergo-exl3-250-tp4
 
-[[ $MODEL_ROOT == /* && $MODEL_ROOT != *:* ]] || fail 'MODEL_ROOT must be an absolute path without a colon'
-for key in HF_CACHE_DIR RUNTIME_CACHE_DIR; do
+[[ $MODEL_ROOT == /* && $MODEL_ROOT != *:* && $MODEL_ROOT != *$'\n'* && $MODEL_ROOT != *$'\r'* ]] || fail 'MODEL_ROOT must be an absolute path without a colon'
+for key in TARGET_DIR DRAFT_DIR SHARDS_DIR HF_CACHE_DIR RUNTIME_CACHE_DIR; do
     value=${!key}
-    [[ -z $value || ( $value == /* && $value != *:* ) ]] || fail "$key must be an absolute path without a colon"
+    [[ -z $value || ( $value == /* && $value != *:* && $value != *$'\n'* && $value != *$'\r'* ) ]] || fail "$key must be an absolute path without a colon"
+done
+model_dir=$(realpath -m -- "$MODEL_ROOT")
+target_dir=$(realpath -m -- "${TARGET_DIR:-$model_dir/$target_rel}")
+draft_dir=$(realpath -m -- "${DRAFT_DIR:-$model_dir/$draft_rel}")
+shards_dir=$(realpath -m -- "${SHARDS_DIR:-$model_dir/$shards_rel}")
+for value in "$target_dir" "$draft_dir" "$shards_dir" "$model_dir"; do
+    [[ $value != *:* && $value != *$'\n'* && $value != *$'\r'* ]] || fail "Invalid resolved model path: $value"
 done
 for key in MIN_GPU_GIB MIN_FREE_GPU_GIB MIN_HOST_RAM_GIB MODEL_DISK_GIB READY_TIMEOUT; do
     [[ ${!key} =~ ^[1-9][0-9]{0,5}$ ]] || fail "$key must be a positive integer"

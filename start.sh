@@ -82,7 +82,7 @@ render=(./bin/spark-ergo render --profile "$profile" --image "$IMAGE"
     --bind-host "$BIND_HOST" --port "$PORT" --served-model-name "$SERVED_MODEL_NAME"
     --max-model-len "$MAX_MODEL_LEN" --max-num-seqs "$MAX_NUM_SEQS"
     --max-num-batched-tokens "$CHUNK_TOKENS" --moe-chunk-tokens "$MOE_CHUNK_TOKENS"
-    --spec-tokens "$SPEC_TOKENS" --model-root "$MODEL_ROOT" --restart-policy no)
+    --spec-tokens "$SPEC_TOKENS" --shards-dir "$shards_dir" --draft-dir "$draft_dir" --restart-policy no)
 [[ -z $HF_CACHE_DIR ]] || render+=(--hf-cache-dir "$HF_CACHE_DIR")
 [[ -z $RUNTIME_CACHE_DIR ]] || render+=(--cache-dir "$RUNTIME_CACHE_DIR")
 print_command "${render[@]}"
@@ -113,10 +113,9 @@ check_gpus() {
 }
 
 check_host() {
-    local runtime installed available existing
+    local runtime installed
     print_command docker info --format '{{json .Runtimes}}'
     print_command awk '/^MemTotal:/ {print $2}' /proc/meminfo
-    print_command df -Pk "$MODEL_ROOT"
     if [[ $DRY_RUN == 0 ]]; then
         [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'This recipe requires x86-64 Linux'
         runtime=$(docker info --format '{{json .Runtimes}}')
@@ -125,11 +124,6 @@ check_host() {
         # MemTotal excludes RAM reserved by Linux and firmware.
         (( installed >= (MIN_HOST_RAM_GIB - 2) * 1024 * 1024 )) ||
             fail "This recipe requires $MIN_HOST_RAM_GIB GiB of installed host RAM"
-        available=$(df -Pk -- "$MODEL_ROOT" | awk 'END {print $4}')
-        existing=$(du -sk -- "$MODEL_ROOT/$target_rel" "$MODEL_ROOT/$draft_rel" "$MODEL_ROOT/$shards_rel" 2>/dev/null |
-            awk '{sum += $1} END {print sum+0}') || [[ -n $existing ]]
-        (( available + existing >= MODEL_DISK_GIB * 1024 * 1024 )) ||
-            fail "Allow $MODEL_DISK_GIB GiB for weights and TP4 shards on the MODEL_ROOT filesystem"
     fi
     if [[ ${running:-false} == true ]]; then
         check_gpus
@@ -144,14 +138,38 @@ entry = json.load(open("upstreams.lock.json"))["sources"][sys.argv[1]]
 print(entry["repository"], entry["revision"])' "$1"
 }
 
-download() {
-    local pin_data repo revision
-    pin_data=$(pin "$1")
-    read -r repo revision <<< "$pin_data"
-    local destination=$2 receipt=$state/$1
-    if [[ $DRY_RUN == 0 && -s $destination/config.json && -r $receipt && $(<"$receipt") == "$revision" ]]; then
-        return
+artifact_receipt() {
+    local source=$1 destination=$2 external=$3
+    if [[ -n $external ]]; then
+        printf '%s/.spark-ergo-revision\n' "$destination"
+    else
+        printf '%s/%s\n' "$state" "$source"
     fi
+}
+
+artifact_ready() {
+    local source=$1 destination=$2 external=$3 receipt revision
+    [[ -s $destination/config.json ]] || return 1
+    receipt=$(artifact_receipt "$source" "$destination" "$external")
+    if [[ -r $receipt ]]; then
+        read -r _ revision <<< "$(pin "$source")"
+        if [[ $(<"$receipt") == "$revision" ]]; then
+            return 0
+        fi
+        if [[ -n $external ]]; then
+            fail "Revision receipt $receipt does not match pinned revision $revision"
+        fi
+    elif [[ -n $external ]]; then
+        printf 'spark-ergo: reusing %s with an unverified revision (no readable %s)\n' "$destination" "$receipt" >&2
+        return 0
+    fi
+    return 1
+}
+
+download() {
+    local source=$1 destination=$2 external=$3 repo revision receipt
+    read -r repo revision <<< "$(pin "$source")"
+    receipt=$(artifact_receipt "$source" "$destination" "$external")
     if [[ $DRY_RUN == 0 ]]; then
         command -v hf >/dev/null || fail "Install the Hugging Face hf CLI"
     fi
@@ -163,29 +181,72 @@ download() {
 }
 
 check_tokenizer() {
-    local command=(python3 -c 'import sys
+    python3 -c 'import sys
 from pathlib import Path
 from spark_ergo.tokenizer import tokenizer_model_issue
 if issue := tokenizer_model_issue(Path(sys.argv[1])):
-    sys.exit(issue)' "$1")
-    if [[ $DRY_RUN == 1 ]]; then
-        print_command "${command[@]}"
-    else
-        "${command[@]}"
-    fi
+    sys.exit(issue)' "$1"
 }
 
 prepare_tokenizer() {
-    local pin_data repo revision source=$MODEL_ROOT/$target_rel
-    if [[ $DRY_RUN == 1 ]] || ! check_tokenizer "$source" 2>/dev/null; then
-        pin_data=$(pin ergo_exl3_308)
-        read -r repo revision <<< "$pin_data"
-        if [[ $DRY_RUN == 0 ]]; then
-            command -v hf >/dev/null || fail "Install the Hugging Face hf CLI"
-        fi
-        run hf download "$repo" tokenizer.model --revision "$revision" --local-dir "$source"
+    local repo revision
+    if check_tokenizer "$target_dir" 2>/dev/null; then
+        return
     fi
-    check_tokenizer "$source"
+    read -r repo revision <<< "$(pin ergo_exl3_308)"
+    if [[ $DRY_RUN == 0 ]]; then
+        command -v hf >/dev/null || fail "Install the Hugging Face hf CLI"
+    fi
+    run hf download "$repo" tokenizer.model --revision "$revision" --local-dir "$target_dir"
+    if [[ $DRY_RUN == 0 ]]; then
+        check_tokenizer "$target_dir"
+    fi
+}
+
+existing_parent() {
+    local path=$1
+    while [[ ! -d $path ]]; do path=$(dirname -- "$path"); done
+    printf '%s\n' "$path"
+}
+
+add_disk_requirement() {
+    local path=$1 kib=$2 parent device
+    parent=$(existing_parent "$path")
+    device=$(stat -Lc %d -- "$parent") || fail "Could not identify filesystem for $path"
+    needed_kib[$device]=$((${needed_kib[$device]:-0} + kib))
+    disk_path[$device]=$parent
+}
+
+check_disk() {
+    local device path available required detail
+    local -A needed_kib=() disk_path=()
+    # Split the fresh-install estimate into target (400), draft (2) and
+    # four shard ranks (87 each). Reserve extra dense copies across mounts.
+    local budget_kib=$((MODEL_DISK_GIB * 1024 * 1024))
+    if (( need_target )); then add_disk_requirement "$target_dir" "$((budget_kib * 400 / 750))"; fi
+    if (( need_draft )); then add_disk_requirement "$draft_dir" "$((budget_kib * 2 / 750))"; fi
+    if (( ${#shard_ranks[@]} )); then
+        local per_rank=$((budget_kib * 87 / 750))
+        if (( ! shared_shard_mount )) || [[ $(stat -Lc %d -- "$(existing_parent "$target_dir")") != \
+            "$(stat -Lc %d -- "$(existing_parent "$shards_dir")")" ]]; then
+            per_rank=$((per_rank + 48 * 1024 * 1024))
+        fi
+        add_disk_requirement "$shards_dir" "$((per_rank * ${#shard_ranks[@]}))"
+        if (( ! need_target )) && ! check_tokenizer "$target_dir" 2>/dev/null; then
+            # SentencePiece alone is small. A full pack estimate already covers it.
+            add_disk_requirement "$target_dir" 16384
+        fi
+    fi
+    for device in "${!needed_kib[@]}"; do
+        path=${disk_path[$device]}
+        required=${needed_kib[$device]}
+        print_command df -Pk -- "$path"
+        available=$(df -Pk -- "$path" | awk 'END {print $4}') || fail "Could not read free space for $path"
+        [[ $available =~ ^[0-9]+$ ]] || fail "Could not read free space for $path"
+        detail=$(awk -v path="$path" -v need="$required" -v free="$available"             'BEGIN {printf "Model artifacts on %s need %.2f GiB, %.2f GiB free", path, need / 1048576, free / 1048576}')
+        if (( available < required && DRY_RUN == 0 )); then fail "$detail"; fi
+        printf '# %s\n' "$detail"
+    done
 }
 
 build_image() {
@@ -230,20 +291,51 @@ if json.loads(marker.read_text()) != expected:
     sys.exit(f"Unexpected TP4 shard metadata in {marker}")' "$1" "$2"
 }
 
-prepare_shards() {
+plan_artifacts() {
     local rank shard
+    shard_ranks=()
+    need_target=0
+    need_draft=0
+    shared_shard_mount=0
+    if [[ $target_dir == "$model_dir/$target_rel" && $shards_dir == "$model_dir/$shards_rel" ]]; then
+        shared_shard_mount=1
+    fi
     for rank in 0 1 2 3; do
-        shard=$MODEL_ROOT/$shards_rel/rank-$rank
-        if [[ $DRY_RUN == 0 && -e $shard/spark_ergo_tp_shard.json ]]; then
-            check_shard_marker "$shard" "$rank"
-            if check_tokenizer "$shard" 2>/dev/null; then
+        shard=$shards_dir/rank-$rank
+        if [[ -e $shard/spark_ergo_tp_shard.json ]]; then
+            check_shard_marker "$shard" "$rank" || fail "Invalid shard marker in $shard"
+            if [[ -s $shard/config.json ]] && check_tokenizer "$shard" 2>/dev/null; then
                 continue
             fi
         fi
+        shard_ranks+=("$rank")
+    done
+    if (( ${#shard_ranks[@]} )) && ! artifact_ready ergo_exl3_mia_250 "$target_dir" "$TARGET_DIR"; then
+        need_target=1
+    fi
+    if ! artifact_ready ergo_dspark_exl3_4bit "$draft_dir" "$DRAFT_DIR"; then
+        need_draft=1
+    fi
+}
+
+prepare_shards() {
+    local rank source destination
+    local -a mounts
+    (( ${#shard_ranks[@]} )) || return 0
+    run mkdir -p -- "$shards_dir"
+    if (( shared_shard_mount )); then
+        mounts=(-v "$model_dir:/models:rw")
+        source=/models/$target_rel
+        destination=/models/$shards_rel
+    else
+        mounts=(-v "$target_dir:/target:ro" -v "$shards_dir:/shards:rw")
+        source=/target
+        destination=/shards
+    fi
+    for rank in "${shard_ranks[@]}"; do
         run docker run --rm --entrypoint python3 --user "$(id -u):$(id -g)" \
-            -v "$MODEL_ROOT:/models:rw" "$IMAGE" scripts/shard_ergo_tp4.py \
-            --src "/models/$target_rel" --dst "/models/$shards_rel/rank-$rank" \
-            --rank "$rank" --tp-size 4
+            "${mounts[@]}" "$IMAGE" scripts/shard_ergo_tp4.py \
+            --src "$source" --dst "$destination/rank-$rank" --rank "$rank" --tp-size 4
     done
 }
 
@@ -257,9 +349,11 @@ if [[ $DRY_RUN == 0 ]]; then
 fi
 if [[ ${running:-false} != true || $action == restart ]]; then
     check_host
-    download ergo_exl3_mia_250 "$MODEL_ROOT/$target_rel"
-    download ergo_dspark_exl3_4bit "$MODEL_ROOT/$draft_rel"
-    prepare_tokenizer
+    plan_artifacts
+    check_disk
+    if (( need_target )); then download ergo_exl3_mia_250 "$target_dir" "$TARGET_DIR"; fi
+    if (( need_draft )); then download ergo_dspark_exl3_4bit "$draft_dir" "$DRAFT_DIR"; fi
+    if (( ${#shard_ranks[@]} )); then prepare_tokenizer; fi
     # The CPU sharder runs inside the recipe image, so build it first.
     build_image
     run docker run --rm --gpus all --entrypoint nvidia-smi "$IMAGE" -L

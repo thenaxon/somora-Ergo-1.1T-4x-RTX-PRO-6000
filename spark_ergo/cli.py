@@ -181,14 +181,16 @@ def cmd_render(
     served_model_name: str | None = None,
     max_model_len: int | None = None,
     model_root: Path | None = None,
+    shards_dir: Path | None = None,
+    draft_dir: Path | None = None,
 ) -> int:
     cfg = load_cluster_config(cfg_path)
     prof_name = profile or cfg["default_profile"]
     prof = cfg["profiles"][prof_name]
     single_host = prof.get("transport") == SINGLE_HOST_TRANSPORT
-    if any(value is not None for value in (port, served_model_name, max_model_len, model_root)):
+    if any(value is not None for value in (port, served_model_name, max_model_len, model_root, shards_dir, draft_dir)):
         if not single_host or prof["engine"] != "vllm-tilelang-exl3":
-            raise ValueError("Port, model name, context and model root overrides require a single-host EXL3 profile")
+            raise ValueError("Port, model name, context and model path overrides require a single-host EXL3 profile")
     if port is not None:
         if not 1 <= port <= 65535:
             raise ValueError("--port must be between 1 and 65535")
@@ -204,6 +206,11 @@ def cmd_render(
     if model_root is not None:
         for field in ("local_model_shards", "local_drafter"):
             prof[field] = str(model_root / Path(prof[field]).name)
+    for field, path in (("local_model_shards", shards_dir), ("local_drafter", draft_dir)):
+        if path is not None:
+            if not path.is_absolute() or any(char in str(path) for char in ":\r\n"):
+                raise ValueError("Model directory overrides must be absolute bind-mount paths")
+            prof[field] = str(path)
     for field, value, flag in (
         ("max_num_batched_tokens", max_num_batched_tokens, "--max-num-batched-tokens"),
         ("tp_moe_chunk_tokens", moe_chunk_tokens, "--moe-chunk-tokens"),
@@ -413,6 +420,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--served-model-name", help="Override the single-host model alias")
     p_ren.add_argument("--max-model-len", type=int, help="Lower the single-host context limit")
     p_ren.add_argument("--model-root", type=Path, help="Parent of the local TP4 and draft directories")
+    p_ren.add_argument("--shards-dir", type=Path, help="Override the local TP4 shard directory")
+    p_ren.add_argument("--draft-dir", type=Path, help="Override the local draft checkpoint directory")
     p_ren.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_eval = sub.add_parser("eval", help="Run quality, tool-calling, determinism, and KL gate against an endpoint")
@@ -466,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
                 moe_chunk_tokens=args.moe_chunk_tokens,
                 port=args.port, served_model_name=args.served_model_name,
                 max_model_len=args.max_model_len, model_root=args.model_root,
+                shards_dir=args.shards_dir, draft_dir=args.draft_dir,
             )
         except ValueError as exc:
             parser.error(str(exc))

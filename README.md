@@ -23,7 +23,7 @@ The 480k pressure probe had zero prefix hits on both recipes. The fixed-history 
 - Four NVIDIA RTX PRO 6000 Blackwell Max-Q cards with 96 GB each on PCIe, without NVLink. The launcher checks for four compute capability 12.0 GPUs and requires at least 94 GiB free per card by default.
 - x86-64 Linux with the NVIDIA driver, Docker Engine and NVIDIA Container Toolkit. Install Bash, Python 3, curl, the Hugging Face `hf` CLI and Docker Buildx if using build limits.
 - At least 192 GiB of installed host RAM is recommended and checked by default. The release container has a 224 GiB memory cap.
-- Allow at least 750 GiB on the model filesystem. The raw target and draft take about 365 GiB, and the TP4 expert slices add about 316 GiB. Keep the sources and shards on the same filesystem so the sharder can hardlink the dense tensors. Allow separate free space on the Docker storage filesystem for the image and build cache. [Disk layout and memory accounting](docs/pcie-port.md#load-and-memory-accounting)
+- Budget about 750 GiB for a fresh default install. The raw target and draft take about 365 GiB and the TP4 expert slices add about 316 GiB. An install that needs to build shards in separate bind mounts can also need about 48 GiB per rank for dense copies. The launcher checks free space for missing artifacts on their destination filesystems. Docker image and build-cache space is separate. [Disk layout and memory accounting](docs/pcie-port.md#load-and-memory-accounting)
 
 ## Quick start
 
@@ -61,6 +61,32 @@ DRY_RUN=1 ./start.sh  # Print the commands and rendered Docker launch
 ```
 
 Use the same `MODEL_ROOT` for start, restart and stop. Restart applies changed serving settings and replaces the container owned by the launcher. Choose a new `IMAGE` tag to build with changed build settings.
+
+### Reuse existing model files
+
+Use absolute paths to existing checkpoints and shards, or provide
+only the overrides you need:
+
+```bash
+MODEL_ROOT=/models/ergo-state \
+TARGET_DIR=/models/checkpoints/ergo \
+DRAFT_DIR=/models/checkpoints/ergo-draft \
+SHARDS_DIR=/models/serving/ergo-tp4 \
+./start.sh
+```
+
+The launcher keeps its state under `MODEL_ROOT`. It reuses explicitly
+supplied packs with a nonempty `config.json` and warns when it cannot
+verify the revision. A readable `.spark-ergo-revision` in an explicit
+pack is checked against the pinned revision. For packs managed at the
+default paths it continues to use the download receipts under
+`MODEL_ROOT/.spark-ergo-release`. Existing shards need a nonempty
+`config.json`, matching TP4 metadata and a readable, nonempty
+`tokenizer.model` on all four ranks. If all four are ready, the raw
+target and its tokenizer are unnecessary. Serving mounts the shards
+and draft read-only. Sharding writes only the missing ranks into
+`SHARDS_DIR`. The default layout allows hardlinks. Separate bind
+mounts can copy dense files even on the same filesystem.
 
 ## Performance
 
@@ -158,6 +184,9 @@ Export a variable or set it in `.env` beside `start.sh`. Exported values take pr
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MODEL_ROOT` | `/models` | Checkpoints, TP4 shards and launcher state |
+| `TARGET_DIR` | `$MODEL_ROOT/Ergo-1.1T-EXL3-4x-DGX-Sparks` | Raw target pack used if shards need preparation |
+| `DRAFT_DIR` | `$MODEL_ROOT/Ergo-dspark-EXL3-4bit` | Draft checkpoint location |
+| `SHARDS_DIR` | `$MODEL_ROOT/ergo-exl3-250-tp4` | TP4 shard directory containing `rank-0` through `rank-3` |
 | `IMAGE` | `spark-ergo-sm120:v1.1` | Local serving image tag |
 | `PROFILE` | `tp4-pcie-exl3-250-500k-v11` | PCIe release profile. The v1.0 profile is `tp4-pcie-exl3-250-500k` |
 | `BASE_IMAGE` | `docker.io/vllm/vllm-openai:amazon-fmr-ergo` | Base image for the build |
@@ -179,7 +208,7 @@ Export a variable or set it in `.env` beside `start.sh`. Exported values take pr
 | `MIN_GPU_GIB` | `94` | Minimum total VRAM per card |
 | `MIN_FREE_GPU_GIB` | `94` | Minimum free VRAM per card, with a floor at measured loaded usage |
 | `MIN_HOST_RAM_GIB` | `192` | Installed host RAM threshold in GiB |
-| `MODEL_DISK_GIB` | `750` | Model filesystem budget in GiB, including artifacts already present |
+| `MODEL_DISK_GIB` | `750` | Fresh-install estimate in GiB, apportioned to missing packs and ranks. Separate mounts can require additional space for dense copies |
 | `READY_TIMEOUT` | `900` | Readiness timeout in seconds |
 | `SKIP_GATE` | `0` | Set to `1` to skip the quality gate |
 | `DRY_RUN` | `0` | Set to `1` to print the launch plan without side effects |
@@ -198,7 +227,7 @@ Export a variable or set it in `.env` beside `start.sh`. Exported values take pr
 | Docker or GPU runtime unavailable | Check that `docker info` lists the NVIDIA runtime and that `nvidia-smi` reports four compatible cards with enough free VRAM. |
 | Hugging Face access denied | Run `hf auth login` and confirm license access for the account used to start the recipe. |
 | Sharder reports a missing tokenizer | Check that the source pack has a readable, nonempty `tokenizer.model`. An interrupted download can be retried with `./start.sh`. |
-| Disk fills while sharding | Verify the raw pack and shards share a filesystem so dense tensors can be hardlinked. Check Docker storage separately. |
+| Disk fills while sharding | Check the reported needed and free space for each destination. The default layout can hardlink dense files on one filesystem. Check Docker storage separately. |
 | Server exits or readiness times out | Inspect `docker logs spark-ergo-pcie` for CUDA, KV admission and port errors. Start with the release defaults, or lower sequence slots and restore a measured chunk size. |
 | A request exceeds context | Count the full prompt plus the output budget. Reduce one of them to fit `MAX_MODEL_LEN`. |
 | The gate fails | Check the reported tasks, model alias and server logs. Re-run with `./bin/spark-ergo eval --base-url http://127.0.0.1:8000 --model amazon-ergo`. |

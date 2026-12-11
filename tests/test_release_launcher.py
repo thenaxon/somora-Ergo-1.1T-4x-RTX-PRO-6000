@@ -76,6 +76,115 @@ class ReleaseLauncherTests(unittest.TestCase):
             self.assertNotIn("./bin/spark-ergo eval", output)
             self.assertEqual(set(cwd.iterdir()), before)
 
+    def stage_checkpoint(self, path, *, tokenizer=False):
+        path.mkdir(parents=True)
+        (path / "config.json").write_text("{}")
+        if tokenizer:
+            (path / "tokenizer.model").write_bytes(b"fixture")
+
+    def stage_shards(self, root, ranks=range(4)):
+        for rank in ranks:
+            shard = root / f"rank-{rank}"
+            self.stage_checkpoint(shard, tokenizer=True)
+            (shard / "spark_ergo_tp_shard.json").write_text(json.dumps({
+                "mode": "tp_moe",
+                "tp_rank": rank,
+                "tp_size": 4,
+                "moe_intermediate_size_local": 1024,
+            }))
+
+    def pinned_revision(self, source):
+        return json.loads((ROOT / "upstreams.lock.json").read_text())["sources"][source]["revision"]
+
+    def low_disk_path(self, root):
+        df = root / "df"
+        df.write_text("#!/bin/sh\nprintf 'fake 1024 1024 0 100%% /\\n'\n")
+        df.chmod(0o755)
+        return f"{root}:{os.environ['PATH']}"
+
+    def test_complete_install_skips_disk_check_even_with_zero_free_space(self):
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory)
+            path = self.low_disk_path(models)
+            self.stage_checkpoint(models / "Ergo-1.1T-EXL3-4x-DGX-Sparks", tokenizer=True)
+            self.stage_checkpoint(models / "Ergo-dspark-EXL3-4bit")
+            self.stage_shards(models / "ergo-exl3-250-tp4")
+            state = models / ".spark-ergo-release"
+            state.mkdir()
+            for source in ("ergo_exl3_mia_250", "ergo_dspark_exl3_4bit"):
+                (state / source).write_text(self.pinned_revision(source) + "\n")
+
+            output = self.dry_run(ROOT, MODEL_ROOT=str(models), PATH=path)
+            self.assertNotIn("df -Pk", output)
+            self.assertNotIn("hf download", output)
+            self.assertNotIn("shard_ergo_tp4.py", output)
+
+    def test_external_directories_reuse_packs_and_shard_only_missing_rank(self):
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory)
+            path = self.low_disk_path(models)
+            target, draft, shards = (models / name for name in ("raw target", "raw draft", "TP4 output"))
+            self.stage_checkpoint(target, tokenizer=True)
+            self.stage_checkpoint(draft)
+            self.stage_shards(shards, range(3))
+            draft_receipt = draft / ".spark-ergo-revision"
+            draft_receipt.write_text(self.pinned_revision("ergo_dspark_exl3_4bit") + "\n")
+
+            settings = dict(MODEL_ROOT=str(models / "state"), TARGET_DIR=str(target), DRAFT_DIR=str(draft),
+                            SHARDS_DIR=str(shards), PATH=path)
+            run = subprocess.run(
+                ["bash", "./start.sh"], cwd=ROOT, capture_output=True, check=True, text=True,
+                env={"DRY_RUN": "1", **settings},
+            )
+            self.assertIn(f"reusing {target} with an unverified revision", run.stderr)
+            self.assertNotIn(f"reusing {draft}", run.stderr)
+            command = self.rendered_command(run.stdout)
+            self.assertIn(f"{shards}:/model:ro", command)
+            self.assertIn(f"{draft}:/dspark:ro", command)
+            self.assertNotIn("hf download", run.stdout)
+            self.assertIn("need 135.00 GiB, 0.00 GiB free", run.stdout)
+            sharder, = [shlex.split(line) for line in run.stdout.splitlines() if "shard_ergo_tp4.py" in line]
+            self.assertIn(f"{target}:/target:ro", sharder)
+            self.assertIn(f"{shards}:/shards:rw", sharder)
+            self.assertIn("/shards/rank-3", sharder)
+            self.assertFalse((models / "state").exists())
+
+            stubs = {
+                "docker": r'''case "$1" in info) printf '{"nvidia":{}}\n';; *) exit 99;; esac''',
+                "nvidia-smi": "printf '12.0, 97251, 97251\\n%.0s' 0 1 2 3",
+                "uname": "printf 'Linux x86_64\\n'",
+            }
+            for name, body in stubs.items():
+                stub = models / name
+                stub.write_text(f"#!/bin/sh\n{body}\n")
+                stub.chmod(0o755)
+            failed = subprocess.run(
+                ["bash", "./start.sh"], cwd=ROOT, capture_output=True, text=True,
+                env={"DRY_RUN": "0", "MIN_HOST_RAM_GIB": "1", **settings},
+            )
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("need 135.00 GiB, 0.00 GiB free", failed.stderr)
+            self.assertNotIn("shard_ergo_tp4.py", failed.stdout)
+
+            draft_receipt.write_text("wrong-revision\n")
+            run = subprocess.run(
+                ["bash", "./start.sh"], cwd=ROOT, capture_output=True, text=True, env={"DRY_RUN": "1", **settings},
+            )
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("does not match pinned revision", run.stderr)
+
+    def test_complete_shard_tokenizers_need_no_source_tokenizer_or_hf(self):
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory)
+            self.stage_checkpoint(models / "Ergo-1.1T-EXL3-4x-DGX-Sparks")
+            draft = models / "ready draft"
+            self.stage_checkpoint(draft)
+            self.stage_shards(models / "ergo-exl3-250-tp4")
+            output = self.dry_run(ROOT, MODEL_ROOT=str(models), DRAFT_DIR=str(draft))
+            self.assertNotIn("hf download", output)
+            self.assertNotIn("shard_ergo_tp4.py", output)
+            self.assertNotIn("df -Pk", output)
+
     def test_running_container_must_belong_to_launcher(self):
         with tempfile.TemporaryDirectory() as directory:
             models = Path(directory)
