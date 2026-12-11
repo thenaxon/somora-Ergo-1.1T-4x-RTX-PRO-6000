@@ -6,7 +6,7 @@
 
 This recipe serves Amazon Ergo 1.1T on four RTX PRO 6000 Blackwell cards in one x86-64 Linux host. It pairs Mia's 2.50 bpw EXL3 target weights with HawkBearPig's 4-bit DSpark draft through vLLM's OpenAI-compatible API. The release profile configures 500,000 total tokens per request and eight sequence slots. The v1.1 qualification retrieved the exact needles at 250,000 and 480,000 prompt tokens.
 
-v1.1 backports Mike Hjazeen's [DSpark prefix-cache fix](https://github.com/mjjjjaazing/spark-ergo/commit/73cb08f) from spark-ergo to this fork's shared PCIe KV pool. The base remains spark-ergo `f207fcb`. The new profile enables 8,192-token prefix retention and cache-backed draft blocks with the released decode RS threshold of 16.
+v1.1 backports Mike Hjazeen's [DSpark prefix-cache fix](https://github.com/mjjjjaazing/spark-ergo/commit/73cb08f) from spark-ergo to this recipe's shared PCIe KV pool. The base remains spark-ergo `f207fcb`. The new profile enables 8,192-token prefix retention and cache-backed draft blocks with the released decode RS threshold of 16.
 
 | PCIe qualification | v1.0 | v1.1 recipe |
 | --- | ---: | ---: |
@@ -15,6 +15,8 @@ v1.1 backports Mike Hjazeen's [DSpark prefix-cache fix](https://github.com/mjjjj
 | Fixed-history 250k decode, two captures per arm | 142.86 tok/s | 142.61 tok/s |
 | Fixed-history 250k accepted draft tokens per step | 5.119 | 5.119 |
 | Task quality, deterministic replay | 6/6, zero differences | 6/6, zero differences |
+
+![First follow-up after a long prompt: 17.0 s on v1.0, 2.6 s on v1.1; other metrics unchanged](docs/v11-prefix-cache.png)
 
 The 480k pressure probe had zero prefix hits on both recipes. The fixed-history decode control matched output hashes across all four captures. See the [changelog](CHANGELOG.md). Historical performance charts below are v1.0 measurements.
 
